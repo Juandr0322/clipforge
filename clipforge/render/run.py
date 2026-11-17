@@ -17,8 +17,10 @@ from clipforge.common.manifest import Manifest, Stage
 from clipforge.refine.refine import RefinedSet
 from clipforge.reframe.detect import CropPath
 from clipforge.render.captions import CaptionStyle, group_words, to_ass
+from clipforge.campaigns import DISCLOSURE_MAX_CHARS
 from clipforge.render.overlays import (
-    OverlayConfig, ZoomSpec, build_overlay_ass, context_event, valid_rel_time,
+    END_CARD_MAX_SEC, OverlayConfig, ZoomSpec, build_overlay_ass,
+    context_event, sanitize_text, valid_rel_time,
 )
 from clipforge.render.render import (
     RenderError, make_contact_sheet, render_clip, verify_render,
@@ -184,10 +186,12 @@ def render_job(job_dir: str | Path, force: bool = False,
                contact_sheets: bool = True,
                overlays: OverlayConfig | None = None,
                audio: AudioLayerConfig | None = None,
-               layout=None) -> Manifest:
+               layout=None, disclosure: str | None = None) -> Manifest:
     """`layout` (F56) is a clipforge.layout.LayoutChoice: with a layout the
     clips are stacked (facecam over gameplay) and captions sit on the seam;
-    without one (or None) they use the face-tracked crop as before."""
+    without one (or None) they use the face-tracked crop as before.
+    `disclosure` (F57) is the campaign's ad disclosure, drawn on every clip
+    (even with captions off) and listed in the report's value_adds."""
     job_dir = Path(job_dir)
     m = Manifest.load(job_dir)
 
@@ -221,15 +225,20 @@ def render_job(job_dir: str | Path, force: bool = False,
             from clipforge.audio.library import load_library
             lib = load_library(acfg.library_dir)
 
+        disc = sanitize_text(disclosure, DISCLOSURE_MAX_CHARS) or None
         for clip in rs.clips:
             out = renders / f"clip_{clip.id:03d}.mp4"
             ass_path = None
             cards = []
             if captions:
                 cards = group_words(t.words, clip.start, clip.end)
+            if captions or disc:
+                # the disclosure covers the clip plus the longest end card
+                d = (disc, clip.end - clip.start + END_CARD_MAX_SEC) \
+                    if disc else None
                 ass_path = renders / f"clip_{clip.id:03d}.ass"
-                ass_path.write_text(to_ass(cards, style), encoding="utf-8",
-                                    newline="\n")
+                ass_path.write_text(to_ass(cards, style, disclosure=d),
+                                    encoding="utf-8", newline="\n")
             crop = CropPath.load(crops_dir / f"clip_{clip.id:03d}.json")
             kw = dict(src_w=m.ingest.normalized_width,
                       src_h=m.ingest.normalized_height,
@@ -339,6 +348,10 @@ def render_job(job_dir: str | Path, force: bool = False,
                 "reason": ("burned in from the transcript" if cards else
                            "captions disabled" if not captions
                            else "no words in this clip")})
+            if disc:
+                entries.append({"name": "disclosure", "applied": True,
+                                "reason": "campaign ad disclosure, top left, "
+                                          "whole clip", "text": disc})
             _record_value_adds(job_dir, clip.id, entries)
             _record(job_dir, clip.id, "audio_layer", arep)
             if clip_layout is not None:

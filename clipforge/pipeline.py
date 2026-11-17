@@ -40,6 +40,8 @@ class PipelineConfig:
         default_factory=lambda: os.environ.get("CLIPFORGE_RECIPE") or None)
     # F56: whose layout file to use (creators/<slug>/layout.json)
     creator: Optional[str] = field(default_factory=lambda: _creator_env())
+    # F57: the campaign (campaigns.json id) a job is made for
+    campaign: Optional[str] = field(default_factory=lambda: _campaign_env())
     min_score: Optional[int] = None
     max_candidates: Optional[int] = None
     captions: Optional[bool] = None
@@ -61,6 +63,11 @@ class PipelineConfig:
 
 
 ProgressFn = Callable[[str], None]
+
+
+def _campaign_env() -> Optional[str]:
+    from clipforge.campaigns import campaign_from_env
+    return campaign_from_env()
 
 
 def _creator_env() -> Optional[str]:
@@ -108,13 +115,40 @@ def _job_recipe(job_dir: Path, m: Manifest, cfg: PipelineConfig,
     return recipe
 
 
+def _job_campaign(job_dir: Path, m: Manifest, cfg: PipelineConfig,
+                  progress: ProgressFn):
+    """The campaign a job is made for: the one recorded on the job, else the
+    requested one (recorded on the first run). None for non-campaign jobs.
+    Raises CampaignError / CampaignRefused for an unknown or unreadable one."""
+    from clipforge.campaigns import (
+        get_campaign, read_job_campaign, write_job_campaign,
+    )
+    recorded = read_job_campaign(job_dir)
+    if recorded is not None:
+        if cfg.campaign and cfg.campaign != recorded.id:
+            progress(f"job already belongs to campaign {recorded.id}; "
+                     f"ignoring {cfg.campaign}")
+        return recorded
+    if not cfg.campaign:
+        return None
+    c = get_campaign(job_dir.parent, cfg.campaign)
+    for problem in c.problems():
+        progress(f"warning: campaign {c.id} {problem}")
+    write_job_campaign(job_dir, c)
+    return c
+
+
+def _stage_failed(job_dir: Path, m: Manifest, sentence: str) -> None:
+    i = STAGE_ORDER.index(m.stage) if m.stage in STAGE_ORDER else 0
+    stage = STAGE_ORDER[min(i + 1, len(STAGE_ORDER) - 1)]
+    m.record(stage, datetime.now(timezone.utc), ok=False, error=sentence)
+    m.save(job_dir)
+
+
 def _recipe_failed(job_dir: Path, m: Manifest, exc: RecipeError) -> None:
     """Put a fixed sentence in the manifest (the page shows it); details go to stderr."""
     print(f"[pipeline] recipe error: {exc}", file=sys.stderr)
-    i = STAGE_ORDER.index(m.stage) if m.stage in STAGE_ORDER else 0
-    stage = STAGE_ORDER[min(i + 1, len(STAGE_ORDER) - 1)]
-    m.record(stage, datetime.now(timezone.utc), ok=False, error=RECIPE_FAILED)
-    m.save(job_dir)
+    _stage_failed(job_dir, m, RECIPE_FAILED)
 
 
 def run_pipeline(job_dir: Path, cfg: PipelineConfig,
@@ -123,6 +157,20 @@ def run_pipeline(job_dir: Path, cfg: PipelineConfig,
     cfg = cfg.resolve()
     job_dir = Path(job_dir)
     m = Manifest.load(job_dir)
+    from clipforge.campaigns import (
+        CAMPAIGN_FILE_BAD, CampaignError, CampaignRefused,
+    )
+    try:
+        campaign = _job_campaign(job_dir, m, cfg, progress)
+    except CampaignError as exc:
+        print(f"[pipeline] campaign error: {exc}", file=sys.stderr)
+        _stage_failed(job_dir, m, CAMPAIGN_FILE_BAD)
+        raise
+    except CampaignRefused as exc:
+        _stage_failed(job_dir, m, str(exc))
+        raise
+    if campaign is not None and campaign.recipe and not cfg.recipe:
+        cfg.recipe = campaign.recipe
     try:
         recipe = _job_recipe(job_dir, m, cfg, progress)
     except RecipeError as exc:
@@ -172,9 +220,18 @@ def run_pipeline(job_dir: Path, cfg: PipelineConfig,
                                    m.ingest.normalized_width,
                                    m.ingest.normalized_height)
             progress(f"layout: {layout.reason}")
-        m = render_job(job_dir, captions=captions,
-                       audio=recipe.audio_config() if recipe else None,
-                       layout=layout)
+        audio = recipe.audio_config() if recipe else None
+        disclosure = None
+        if campaign is not None:
+            disclosure = campaign.disclosure_text
+            if campaign.music_rule == "no_added_music":
+                from clipforge.audio.layer import AudioLayerConfig
+                audio = audio or AudioLayerConfig.from_env()
+                if audio.music:
+                    progress(f"campaign {campaign.id}: no added music")
+                audio.music = False
+        m = render_job(job_dir, captions=captions, audio=audio,
+                       layout=layout, disclosure=disclosure)
 
     from clipforge.quality.report import quality_job
     try:
@@ -190,6 +247,19 @@ def run_pipeline(job_dir: Path, cfg: PipelineConfig,
     except Exception:  # noqa: BLE001 - best effort, like the reports
         print("hook scores could not be computed; "
               "re-run the pipeline to retry", file=sys.stderr)
+    try:
+        from clipforge.quality.gate import gate_job, mode_from_env
+        mode = mode_from_env()
+        if mode != "off":
+            decisions = gate_job(job_dir, recipe, campaign, mode)
+            removed = sum(1 for d in decisions.values() if d == "remove")
+            if decisions:
+                verb = "removed" if mode == "enforce" else "would remove"
+                progress(f"gate ({mode}): {verb} {removed} of "
+                         f"{len(decisions)} clips")
+    except Exception:  # noqa: BLE001 - the gate never fails a rendered job
+        print("the gate could not run; re-run the pipeline to retry",
+              file=sys.stderr)
 
     progress("done")
     return m

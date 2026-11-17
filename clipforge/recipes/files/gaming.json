@@ -6,6 +6,7 @@
   "max_candidates": 12,
   "captions": true,
   "layout": "stacked",
+  "gate": {"max_strikes": 2, "thresholds": {"words_per_sec": 0.6}},
   "audio": {
     "sfx": true,
     "music": true,

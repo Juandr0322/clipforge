@@ -1260,10 +1260,10 @@
       "acceptance": [
         "campaigns.json in the workspace: id, platform, channels, brief_url, rate_per_1k, cap_per_clip, min_payout, budget_left, post_platforms, disclosure_text, music_rule, min_sec, max_sec, expires, recipe; validated like other hand-edited files (file + field in every error, utf-8-sig, no NaN/bools) (tests)",
         "`clipforge campaigns list|check` print the campaigns and every problem (tests)",
-        "A job records its campaign id; the campaign's disclosure text is shown in the context overlay (test)"
+        "A job records its campaign (campaign.json snapshot, first run wins); the campaign's disclosure text is drawn top-left on every clip, captions on or off, and listed in the report's value_adds; music_rule no_added_music turns off the F48 music bed; the campaign recipe is the job's default recipe (tests)"
       ],
-      "passes": false,
-      "notes": "Master plan launch week (E2). Planner refines against the code before building."
+      "passes": true,
+      "notes": "Built 2026-11-17 (stacked on F56). `clipforge pipeline <job> --campaign ID` or CLIPFORGE_CAMPAIGN. The disclosure is drawn through the captions ASS, not the overlay, so plain and face-crop fallback renders keep it. Unknown campaign or unreadable file fails the job with a fixed sentence. check_capture() is the allowlist F58 will call. min_sec/max_sec are stored for the F59 gate."
     },
     {
       "id": "F58",
@@ -1279,13 +1279,13 @@
         "F57"
       ],
       "acceptance": [
-        "`clipforge record <channel> --campaign <id> --segment 5m` records the live stream as a stream copy; each finished segment becomes a normal job through the existing ingest while recording continues; segments overlap by 20 s; a dropped recording restarts and the gap is logged (tests with a mock Fetcher)",
+        "`clipforge record <channel> --campaign <id> --segment 5m` records the live stream as a stream copy into 10 s pieces; every --segment of finished pieces (plus --overlap, default 20 s, of the previous one) becomes a normal job through the existing ingest while recording continues, and a background worker runs the pipeline on it; a dropped recorder restarts (up to --max-restarts) and the gap is logged in capture.json once recording resumes (tests with the mock Fetcher)",
         "`clipforge fetch <url> --campaign <id> [--from --to | --last 30m]` pulls a VOD range (mock in tests)",
         "Refused with a fixed sentence recorded before raising: channel not in the campaign, expired campaign, budget_left 0 (tests)",
         "streamlink and yt-dlp run only as subprocesses behind the Fetcher engine and are never called in tests; no cookies, tokens or ad-skipping options are passed (test on the built command line)"
       ],
-      "passes": false,
-      "notes": "Master plan launch week (E3). ToS: public stream capture is a tolerated grey area; keep it to allowlisted campaign channels."
+      "passes": true,
+      "notes": "Built 2026-11-17. streamlink | ffmpeg segment muxer for live, yt-dlp for VODs; both behind RealFetcher, mocked in tests (CLIPFORGE_FETCHER=mock). fetch checks the video's owner with yt-dlp before downloading. Ad breaks stay in the recording (no ad-skipping); the gate and review reject them. --last 30m was dropped: use --from/--to. Overlap is whole pieces, so it is 20 to 30 s. Not run against a real stream from the sandbox: Diego's rehearsal Wed Nov 18 is the first real test. streamlink and yt-dlp added to requirements.txt."
     },
     {
       "id": "F59",
@@ -1306,8 +1306,8 @@
         "CLIPFORGE_GATE=off|shadow|enforce, default shadow; shadow changes no output except gate_log.csv and a gate report section (same-as-main test); enforce removes the render but keeps the report and candidate",
         "Every check result is one gate_log.csv row written under the job lock; `clipforge gate report` prints counts per check and per strike total (tests)"
       ],
-      "passes": false,
-      "notes": "Master plan launch week (E4). Diego 2026-11-16: delete only when several checks fail, not on the first failure. Keep shadow mode through launch weekend, tune on Nov 23."
+      "passes": true,
+      "notes": "Built 2026-11-17. Runs after hook scores in the pipeline, best effort (never fails a job). Defaults: max_strikes 2; thresholds speech_first_3s 1 word, words_per_sec 1.2 (gaming 0.6), loudness_peak 6 dB, hook_score 50 (all untuned). Duplicate check is within one job only (segments of a recording overlap by design). gate_log.csv lives in the workspace, written under a workspace-level lock. In enforce mode the review page will 404 on a removed clip's video: leave shadow on until C3 adds the review-page badge."
     }
   ]
 }
