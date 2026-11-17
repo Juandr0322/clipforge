@@ -55,7 +55,7 @@ def test_bom_accepted(tmp_path):
 def test_optional_fields_default(tmp_path):
     d = {k: v for k, v in GOOD.items() if k not in ("recipe", "music_rule")}
     (c,) = load_campaigns(_ws(tmp_path, d))
-    assert c.recipe is None and c.music_rule == "added_music_ok"
+    assert c.recipe is None and c.music_rule == "no_added_music"
 
 
 def test_template_is_valid(tmp_path):
@@ -283,6 +283,32 @@ def test_recorded_campaign_wins_over_later_requests(job, monkeypatch):
     pipeline.run_pipeline(job, _cfg(campaign="other"), progress=notes.append)
     assert read_job_campaign(job).id == "ron-launch"
     assert any("already belongs to campaign ron-launch" in n for n in notes)
+
+
+@pytest.mark.parametrize("rule, music_on", [
+    (None, False),                    # brief silent on music: none added
+    ("no_added_music", False),
+    ("added_music_ok", True),
+])
+def test_music_rule_reaches_render(job, monkeypatch, rule, music_on):
+    from clipforge import pipeline
+    seen = {}
+
+    def fake_render(job_dir, **kw):
+        seen.update(kw)
+        from clipforge.common.manifest import Manifest
+        return Manifest.load(job_dir)
+    monkeypatch.setattr("clipforge.render.run.render_job", fake_render)
+    monkeypatch.setenv("CLIPFORGE_MUSIC", "1")
+    camp = {k: v for k, v in GOOD.items() if k != "music_rule"}
+    if rule is not None:
+        camp["music_rule"] = rule
+    _ws(job.parent, {**camp, "recipe": "talk"})
+    pipeline.run_pipeline(job, _cfg(campaign="ron-launch"),
+                          progress=lambda s: None)
+    audio = seen["audio"]
+    music = audio.music if audio is not None else True
+    assert music is music_on
 
 
 def test_explicit_recipe_beats_campaign_recipe(job, monkeypatch):

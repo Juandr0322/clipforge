@@ -13,9 +13,11 @@ recording:
   -> optional pipeline run in a background worker, one job at a time
 
 A recorder that drops is restarted (up to --max-restarts) and the gap is
-logged in capture.json. Ad breaks stay in the recording as the platform
-served them: no ad-skipping, cookies, tokens or unofficial endpoints. The
-gate and Diego's review reject ad footage.
+logged in capture.json. Ad breaks: Twitch marks embedded ad segments, and
+streamlink (8.x) leaves those marked segments out of its output, so a
+recording jumps over an ad break instead of containing it. Nothing here
+blocks or bypasses ads: Twitch still serves them, and no cookies, tokens or
+unofficial endpoints are used.
 
 `clipforge fetch <url> --campaign <id> [--from --to]` pulls a VOD (or a
 range of it) for late starts and gaps, after checking whose channel it is.

@@ -18,8 +18,9 @@ is not in a joined, unexpired campaign with budget left.
 
 A job records the campaign it was made for in campaign.json (a snapshot, so
 later edits to campaigns.json never change a finished job). Its disclosure
-text is drawn on every clip, its music rule can switch off the added music
-bed (F48), and its recipe is the job's default recipe.
+text is drawn on every clip, its music rule switches off the added music bed
+(F48) unless the brief allows music ("added_music_ok"; leaving music_rule out
+means no added music), and its recipe is the job's default recipe.
 """
 from __future__ import annotations
 
@@ -45,7 +46,10 @@ _FIELDS = ("id", "platform", "channels", "brief_url", "rate_per_1k",
            "cap_per_clip", "min_payout", "budget_left", "post_platforms",
            "disclosure_text", "music_rule", "min_sec", "max_sec", "expires",
            "recipe")
-_OPTIONAL = {"recipe": None, "music_rule": "added_music_ok"}
+# A brief that says nothing about music gets none added: campaign clips are
+# commercial use, platform libraries are not cleared for them, and the
+# clipper carries the music risk (Content Rewards Creator Terms).
+_OPTIONAL = {"recipe": None, "music_rule": "no_added_music"}
 
 # Fixed sentences: shown to Diego and recorded in manifests, never with paths
 CAMPAIGN_UNKNOWN = ("That campaign is not in campaigns.json. Add it, then "

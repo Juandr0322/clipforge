@@ -1263,7 +1263,7 @@
         "A job records its campaign (campaign.json snapshot, first run wins); the campaign's disclosure text is drawn top-left on every clip, captions on or off, and listed in the report's value_adds; music_rule no_added_music turns off the F48 music bed; the campaign recipe is the job's default recipe (tests)"
       ],
       "passes": true,
-      "notes": "Built 2026-11-17 (stacked on F56). `clipforge pipeline <job> --campaign ID` or CLIPFORGE_CAMPAIGN. The disclosure is drawn through the captions ASS, not the overlay, so plain and face-crop fallback renders keep it. Unknown campaign or unreadable file fails the job with a fixed sentence. check_capture() is the allowlist F58 will call. min_sec/max_sec are stored for the F59 gate."
+      "notes": "Built 2026-11-17 (stacked on F56). `clipforge pipeline <job> --campaign ID` or CLIPFORGE_CAMPAIGN. The disclosure is drawn through the captions ASS, not the overlay, so plain and face-crop fallback renders keep it. Unknown campaign or unreadable file fails the job with a fixed sentence. check_capture() is the allowlist F58 will call. min_sec/max_sec are stored for the F59 gate. 2026-11-17: a campaign with no music_rule now means no added music (campaign clips are commercial use)."
     },
     {
       "id": "F58",
@@ -1285,7 +1285,7 @@
         "streamlink and yt-dlp run only as subprocesses behind the Fetcher engine and are never called in tests; no cookies, tokens or ad-skipping options are passed (test on the built command line)"
       ],
       "passes": true,
-      "notes": "Built 2026-11-17. streamlink | ffmpeg segment muxer for live, yt-dlp for VODs; both behind RealFetcher, mocked in tests (CLIPFORGE_FETCHER=mock). fetch checks the video's owner with yt-dlp before downloading. Ad breaks stay in the recording (no ad-skipping); the gate and review reject them. --last 30m was dropped: use --from/--to. Overlap is whole pieces, so it is 20 to 30 s. Not run against a real stream from the sandbox: Diego's rehearsal Wed Nov 18 is the first real test. streamlink and yt-dlp added to requirements.txt."
+      "notes": "Built 2026-11-17. streamlink | ffmpeg segment muxer for live, yt-dlp for VODs; both behind RealFetcher, mocked in tests (CLIPFORGE_FETCHER=mock). fetch checks the video's owner with yt-dlp before downloading. Ad breaks: streamlink 8.x drops the segments Twitch marks as ads, so recordings jump over ad breaks (checked in the 8.6.3 plugin source); no ad blocking, cookies or tokens. --last 30m was dropped: use --from/--to. Overlap is whole pieces, so it is 20 to 30 s. Not run against a real stream from the sandbox: Diego's rehearsal Wed Nov 18 is the first real test. streamlink and yt-dlp added to requirements.txt. Kick: streamlink 8.6.3 ships an official kick plugin; untested against Kick's Cloudflare."
     },
     {
       "id": "F59",

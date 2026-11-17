@@ -15,5 +15,5 @@ python-dotenv>=1.0
 # mediapipe>=0.10
 
 # F58 live record and VOD fetch (run as command-line tools)
-streamlink>=7
+streamlink>=8.6   # 8.x leaves Twitch ad segments out of the recording
 yt-dlp>=2025.1.1
