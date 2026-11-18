@@ -9,7 +9,9 @@ signal never removes a clip (Diego, 2026-11-16).
     media_readable    the render has video and audio
     duration_limits   inside the campaign's min_sec..max_sec
     campaign_rules    disclosure drawn; no added music when the brief says so
-    duplicate         overlaps a better kept clip of the same job by > 50%
+    duplicate         overlaps a better kept clip by > 50%: in the same job,
+                      or in an earlier job of the same recording (segments
+                      overlap by design, so one moment can land in two)
   soft, one strike each, cheapest first; evaluation stops at max_strikes:
     speech_first_3s   a word starts in the first 3 s
     words_per_sec     enough talking for a clip people follow
@@ -307,6 +309,9 @@ def gate_job(job_dir: Path, recipe=None, campaign=None,
     order = sorted(rs.clips, key=lambda c: -getattr(
         cands.get(c.candidate_id), "score", 0))
     kept, out, rows = [], {}, []
+    seg = _segment(job_dir)
+    offset = seg["offset_sec"] if seg else 0.0
+    earlier = _earlier_kept(job_dir, seg) if seg else []
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     th = settings.thresholds
     for clip in order:
@@ -321,12 +326,19 @@ def gate_job(job_dir: Path, recipe=None, campaign=None,
         video = renders / f"clip_{clip.id:03d}.mp4"
         dup = next((k for k in kept if _overlap(k, clip) > DUPLICATE_OVERLAP),
                    None)
+        dup_label = f"clip {dup.id}" if dup else None
+        if dup is None:
+            here = _Span(offset + clip.start, offset + clip.end)
+            prev = next((e for e in earlier
+                         if _overlap(e[0], here) > DUPLICATE_OVERLAP), None)
+            if prev is not None:
+                dup_label = f"clip {prev[2]} of job {prev[1]}"
         hard = [check_media(video),
                 check_duration(clip.end - clip.start, campaign),
                 check_campaign_rules(report, campaign),
-                Check("duplicate", "hard", "fail" if dup else "pass",
-                      dup.id if dup else None, DUPLICATE_OVERLAP,
-                      f"overlaps clip {dup.id}" if dup else "")]
+                Check("duplicate", "hard", "fail" if dup_label else "pass",
+                      dup_label, DUPLICATE_OVERLAP,
+                      f"overlaps {dup_label}" if dup_label else "")]
         cand = cands.get(clip.candidate_id)
         soft = [
             ("speech_first_3s", lambda c=clip: check_speech_start(
@@ -368,6 +380,43 @@ def gate_job(job_dir: Path, recipe=None, campaign=None,
             _log_rows(job_dir.parent, rows)
         except OSError:
             print(f"[gate] could not append to {LOG_FILE}")
+    return out
+
+
+@dataclass(frozen=True)
+class _Span:
+    start: float
+    end: float
+
+
+def _segment(job_dir: Path) -> dict | None:
+    from clipforge.capture import read_segment_record
+    return read_segment_record(job_dir)
+
+
+def _earlier_kept(job_dir: Path, seg: dict) -> list:
+    """Kept clips of earlier jobs of the same recording, in recording time:
+    [(_Span, job id, clip id)]. Unreadable siblings are skipped."""
+    from clipforge.common.manifest import Manifest
+    from clipforge.refine.refine import RefinedSet
+    out = []
+    for other in Path(job_dir).parent.iterdir():
+        if other == Path(job_dir) or not other.is_dir():
+            continue
+        s = _segment(other)
+        if not s or s["session"] != seg["session"] or \
+                s["index"] >= seg["index"]:
+            continue
+        try:
+            m = Manifest.load(other)
+            rs = RefinedSet.load(other / m.refined_path)
+        except Exception:  # noqa: BLE001 - a sibling still being made
+            continue
+        for c in rs.clips:
+            g = getattr(load_report(other, c.id), "gate", None)
+            if isinstance(g, dict) and g.get("decision") == "keep":
+                out.append((_Span(s["offset_sec"] + c.start,
+                                  s["offset_sec"] + c.end), other.name, c.id))
     return out
 
 

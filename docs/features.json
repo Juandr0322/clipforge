@@ -1307,7 +1307,7 @@
         "Every check result is one gate_log.csv row written under the job lock; `clipforge gate report` prints counts per check and per strike total (tests)"
       ],
       "passes": true,
-      "notes": "Built 2026-11-17. Runs after hook scores in the pipeline, best effort (never fails a job). Defaults: max_strikes 2; thresholds speech_first_3s 1 word, words_per_sec 1.2 (gaming 0.6), loudness_peak 6 dB, hook_score 50 (all untuned). Duplicate check is within one job only (segments of a recording overlap by design). gate_log.csv lives in the workspace, written under a workspace-level lock. In enforce mode the review page will 404 on a removed clip's video: leave shadow on until C3 adds the review-page badge."
+      "notes": "Built 2026-11-17. Runs after hook scores in the pipeline, best effort (never fails a job). Defaults: max_strikes 2; thresholds speech_first_3s 1 word, words_per_sec 1.2 (gaming 0.6), loudness_peak 6 dB, hook_score 50 (all untuned). Duplicate check covers the job and earlier jobs of the same recording: each recorded job carries capture_segment.json (session, index, offset in the recording), so a moment the 20 s overlap put into two jobs is removed from the later one. gate_log.csv lives in the workspace, written under a workspace-level lock. In enforce mode the review page will 404 on a removed clip's video: leave shadow on until C3 adds the review-page badge."
     },
     {
       "id": "F60",

@@ -47,6 +47,7 @@ from clipforge.campaigns import (
 
 CAPTURES_DIR = "captures"
 STATE_FILE = "capture.json"
+SEGMENT_FILE = "capture_segment.json"   # in each job made from a recording
 DEFAULT_PIECE_SEC = 10
 DEFAULT_SEGMENT_SEC = 300
 DEFAULT_OVERLAP_SEC = 20
@@ -326,6 +327,35 @@ def concat_pieces(pieces: list[Path], out: Path) -> None:
         lst.unlink(missing_ok=True)
 
 
+# ---------------------------------------------------------------- job record
+def write_segment_record(job_dir: Path, session: str, index: int,
+                         offset_sec: float, seconds: float) -> None:
+    path = Path(job_dir) / SEGMENT_FILE
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"session": session, "index": index,
+                               "offset_sec": offset_sec,
+                               "seconds": seconds}, indent=2) + "\n",
+                   encoding="utf-8", newline="\n")
+    os.replace(tmp, path)
+
+
+def read_segment_record(job_dir: Path) -> dict | None:
+    """The recording a job was cut from, or None (not a recording, or a
+    damaged record: the gate then just checks inside the job)."""
+    try:
+        d = json.loads((Path(job_dir) / SEGMENT_FILE).read_text(
+            encoding="utf-8"))
+        ok = (isinstance(d, dict) and isinstance(d.get("session"), str)
+              and isinstance(d.get("index"), int)
+              and not isinstance(d.get("index"), bool)
+              and isinstance(d.get("offset_sec"), (int, float))
+              and not isinstance(d.get("offset_sec"), bool)
+              and math.isfinite(d["offset_sec"]))
+        return d if ok else None
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
 # ---------------------------------------------------------------- session
 @dataclass
 class Piece:
@@ -445,6 +475,11 @@ class CaptureSession:
             m = ingest(seg, self.workspace, job_id=job_id)
             job_dir = Path(self.workspace) / m.job_id
             write_job_campaign(job_dir, self.campaign)
+            # where this job sits in the recording, so the gate can spot a
+            # moment that the overlap put into two neighbouring jobs
+            offset = round(sum(p.seconds for p in self.pieces[:start]), 3)
+            write_segment_record(job_dir, self.name, n, offset, secs)
+            entry["offset_sec"] = offset
             entry["status"] = "ingested"
             self.log(f"[record] segment {n}: {secs:.0f} s -> job {job_id}")
         except (CaptureError, IngestError, OSError) as exc:

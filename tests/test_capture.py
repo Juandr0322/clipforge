@@ -294,3 +294,29 @@ def test_cli_fetch_and_pipeline(tmp_path):
     m = json.loads((jd / "manifest.json").read_text(encoding="utf-8"))
     assert m["stage"] == "rendered"
     assert read_job_campaign(jd).id == "ron-launch"
+
+
+def test_segment_records_place_jobs_in_the_recording(tmp_path):
+    from clipforge.capture import read_segment_record
+    jobs = []
+    s = _session(tmp_path, MockFetcher(pieces=7, runs=1), max_restarts=0,
+                 on_job=jobs.append)
+    s.run(poll_every=0)
+    recs = [read_segment_record(j) for j in jobs]
+    assert [r["index"] for r in recs] == [0, 1]
+    assert {r["session"] for r in recs} == {s.name}
+    assert recs[0]["offset_sec"] == 0
+    # job 1 starts at piece 2 (its overlap): two 2 s pieces in
+    assert abs(recs[1]["offset_sec"] - sum(
+        p.seconds for p in s.pieces[:2])) < 1e-3   # rounded to ms
+
+
+@pytest.mark.parametrize("junk", ["", "{", "[]", '{"session": "a"}',
+                                  '{"session": "a", "index": true, '
+                                  '"offset_sec": 0}',
+                                  '{"session": "a", "index": 1, '
+                                  '"offset_sec": "0"}'])
+def test_damaged_segment_record_is_none(tmp_path, junk):
+    from clipforge.capture import SEGMENT_FILE, read_segment_record
+    (tmp_path / SEGMENT_FILE).write_text(junk, encoding="utf-8")
+    assert read_segment_record(tmp_path) is None

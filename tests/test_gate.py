@@ -421,3 +421,53 @@ def test_log_written_with_utf8_and_csv_newline(job, monkeypatch):
     monkeypatch.setattr(builtins, "open", spy)
     gate_job(job, mode="shadow")
     assert seen == [("utf-8", "")]
+
+
+# ------------------------------------------- duplicates across segments
+def _sibling(rendered, ws, name, session, index, offset):
+    import shutil
+    from clipforge.capture import write_segment_record
+    dst = ws / name
+    shutil.copytree(rendered, dst)
+    write_segment_record(dst, session, index, offset, 30.0)
+    return dst
+
+
+def _decisions(job):
+    return {r["clip_id"]: r["gate"] for r in _reports(job).values()}
+
+
+def test_same_moment_in_next_segment_is_a_duplicate(rendered, tmp_path):
+    a = _sibling(rendered, tmp_path, "rec-s000", "rec", 0, 0.0)
+    b = _sibling(rendered, tmp_path, "rec-s001", "rec", 1, 0.0)
+    gate_job(a, mode="shadow")
+    kept_a = [cid for cid, g in _decisions(a).items()
+              if g["decision"] == "keep"]
+    assert kept_a
+    gate_job(b, mode="shadow")
+    dups = [g for g in _decisions(b).values()
+            if "of job rec-s000" in (g["checks"][3]["value"] or "")]
+    assert len(dups) >= len(kept_a)
+    assert all(g["decision"] == "remove" for g in dups)
+
+
+@pytest.mark.parametrize("session, index, offset", [
+    ("other", 1, 0.0),          # another recording
+    ("rec", 1, 10_000.0),       # same recording, far later
+    ("rec", 0, 0.0),            # not later than the kept job
+])
+def test_no_cross_segment_duplicate(rendered, tmp_path, session, index,
+                                    offset):
+    a = _sibling(rendered, tmp_path, "rec-s000", "rec", 0, 0.0)
+    gate_job(a, mode="shadow")
+    b = _sibling(rendered, tmp_path, "x-s001", session, index, offset)
+    gate_job(b, mode="shadow")
+    for g in _decisions(b).values():
+        assert "of job" not in (g["checks"][3]["value"] or "")
+
+
+def test_unreadable_sibling_is_skipped(rendered, tmp_path):
+    a = _sibling(rendered, tmp_path, "rec-s000", "rec", 0, 0.0)
+    (a / "manifest.json").write_text("{junk", encoding="utf-8")
+    b = _sibling(rendered, tmp_path, "rec-s001", "rec", 1, 0.0)
+    assert gate_job(b, mode="shadow")
