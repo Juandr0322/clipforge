@@ -1308,6 +1308,25 @@
       ],
       "passes": true,
       "notes": "Built 2026-11-17. Runs after hook scores in the pipeline, best effort (never fails a job). Defaults: max_strikes 2; thresholds speech_first_3s 1 word, words_per_sec 1.2 (gaming 0.6), loudness_peak 6 dB, hook_score 50 (all untuned). Duplicate check is within one job only (segments of a recording overlap by design). gate_log.csv lives in the workspace, written under a workspace-level lock. In enforce mode the review page will 404 on a removed clip's video: leave shadow on until C3 adds the review-page badge."
+    },
+    {
+      "id": "F60",
+      "title": "Fast ingest: copy a source already in the working format instead of re-encoding it; lighter proxy (first slice of C1)",
+      "priority": 50,
+      "area": [
+        "clipforge/ingest/ingest.py",
+        "tests/test_fast_ingest.py",
+        ".env.example"
+      ],
+      "depends_on": [],
+      "acceptance": [
+        "A source that is H.264 yuv420p, at most 1080p, even-sized, at a standard frame rate, with AAC 48 kHz stereo audio is copied (stream copy) into normalized.mp4; anything else is re-encoded with main's exact command (test against git show origin/main)",
+        "The copy is checked (duration within 1% or 0.5 s, same size and frame rate) and falls back to re-encoding, leaving no temp file (test)",
+        "CLIPFORGE_INGEST=reencode forces re-encoding; empty or junk counts as unset (test)",
+        "The 480p proxy is capped at 30 fps with a keyframe every second; lower rates are kept (tests)"
+      ],
+      "passes": true,
+      "notes": "Built 2026-11-17 ahead of launch night. Measured on a 2-core sandbox with a 120 s 1080p60 Twitch-shaped segment: ingest 90.3 s -> 15.9 s. Reframe samples the proxy by time at 5 fps, so the 30 fps cap does not change crop paths. NVENC, prompt caching and the rest of C1 are still to do."
     }
   ]
 }
