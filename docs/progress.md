@@ -2,6 +2,7 @@
 <!-- Newest entry at the top. The lead adds one entry per feature attempt.
      Every agent reads the top of this file first, so keep entries to 1–2 lines. -->
 
+- 2026-11-19 · F64 · built · hand editor v0: edit button on approved clips opens a Premiere-style editor (monitor, inspector, V1/A1/T1 timeline: split, delete, trim edges, captions, undo); save re-renders only that clip from clip_NNN.edit.json, reset restores the automatic cut. Checked end to end in real Chrome. Next: browser tests, then re-apply extras on edited clips.
 - 2026-11-19 · F63 · built · CLIPFORGE_ENCODER=x264|nvenc|auto: NVENC clip renders on an RTX GPU with a cached test encode, x264 redo on any NVENC failure; default unchanged; doctor shows it. Needs a timed run on Diego's 4070.
 - 2026-11-19 · F62 · built · review page shows the shadow gate per clip (keep / would drop + failed checks as fixed labels, dashed outline), a drop count in the metrics line, and seg N + campaign on recorded jobs. Also a JuanCode-style monotone reskin (CSS only). Browser tests pending on Diego's PC.
 - 2026-11-19 · F61 · built · `clipforge doctor --campaign ID --channel NAME` pre-flight check; record/fetch now find streamlink and yt-dlp next to the venv Python (they failed when the venv was not activated).

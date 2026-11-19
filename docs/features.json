@@ -1396,6 +1396,33 @@
       ],
       "passes": false,
       "notes": "Speed step after launch week (SPEC Group E). Real NVENC untested in the Linux sandbox (no GPU): needs the run on Diego's PC."
+    },
+    {
+      "id": "F64",
+      "title": "Hand editor v0 (first slice of F49 + F53): Premiere-style editor for an approved clip, renders/clip_NNN.edit.json, re-render one clip",
+      "priority": 51,
+      "area": [
+        "clipforge/doctor.py",
+        "clipforge/capture/__init__.py",
+        "clipforge/cli.py",
+        "tests/test_doctor.py"
+      ],
+      "depends_on": [
+        "F56",
+        "F57",
+        "F63"
+      ],
+      "acceptance": [
+        "an approved, rendered clip shows an edit button; it opens a full-screen editor: source monitor with caption preview, inspector, transport, timeline with ruler, V1 pieces, A1 waveform, T1 captions",
+        "split at playhead (S), delete piece (Del), add piece in a gap (N), drag piece edges (snap to playhead), numeric in/out, caption text edit, captions on/off, undo (Ctrl+Z), Esc keeps an unsaved draft",
+        "play skips the gaps between kept pieces",
+        "POST edit: strict parser with fixed 400 sentences (fuzz-tested); renders one piece per range with the job's crop/layout/disclosure, joins them, verifies duration, swaps the file; the first edit keeps clip_NNN.auto.mp4",
+        "a failed render keeps the previous video and shows 'edit failed'; no path or job id reaches the page",
+        "reset brings back the automatic cut; the card loads the new file (video_v) and the page polls while an edit renders",
+        "browser tests still to add (bundled Chromium cannot play the H.264 source)"
+      ],
+      "passes": false,
+      "notes": "Built 2026-11-19 on request ('make adjustments by hand similar to Premiere Pro'). Extras (punch-in, context overlay, end card, added sound) are not re-applied to edited clips yet; music track, B-roll, keyframes and OTIO export are later slices (F38/F53)."
     }
   ]
 }

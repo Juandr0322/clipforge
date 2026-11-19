@@ -20,7 +20,7 @@ import traceback
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import Body, FastAPI, HTTPException, Query, UploadFile
 from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
@@ -34,8 +34,9 @@ from clipforge.pipeline import PipelineConfig, run_pipeline
 from clipforge.refine.refine import RefinedSet
 from clipforge.quality.gate import page_summary
 from clipforge.quality.report import load_report
-from clipforge.campaigns import job_campaign_id
+from clipforge.campaigns import job_campaign_id, read_job_campaign
 from clipforge.capture import read_segment_record
+from clipforge import edit as hand_edit
 from clipforge.review.store import (
     Review, export_examples, job_metrics, load_reviews, upsert_review,
     workspace_metrics,
@@ -77,6 +78,7 @@ def create_app(workspace: Path, config: PipelineConfig | None = None,
     progress: dict[str, str] = {}       # job_id -> live status line
     running: set[str] = set()           # job_ids whose pipeline is executing
     running_lock = threading.Lock()
+    editing: dict[tuple[str, int], str] = {}   # (job, clip) -> rendering|failed
 
     # ------------------------------------------------------------- helpers
 
@@ -102,7 +104,8 @@ def create_app(workspace: Path, config: PipelineConfig | None = None,
     def start_run(jid: str) -> bool:
         """Start the pipeline for jid unless it is already running."""
         with running_lock:
-            if jid in running:
+            if jid in running or any(k[0] == jid and v == "rendering"
+                                     for k, v in editing.items()):
                 return False
             running.add(jid)
         if sync_pipeline:
@@ -213,6 +216,21 @@ def create_app(workspace: Path, config: PipelineConfig | None = None,
             return None
         return page_summary(getattr(report, "gate", None)) if report else None
 
+    def edit_state(d: Path, jid: str, cid: int) -> str | None:
+        """rendering | failed (this server run) | edited | None (F64)."""
+        st = editing.get((jid, cid))
+        if st:
+            return st
+        return "edited" if hand_edit.edit_path(d, cid).exists() else None
+
+    def video_version(d: Path, cid: int) -> int:
+        """Changes whenever the clip's video is replaced, so the page can
+        load the new render instead of a cached one."""
+        try:
+            return hand_edit.video_path(d, cid).stat().st_mtime_ns // 1000
+        except OSError:
+            return 0
+
     def zero_clip_warning(d: Path, m: Manifest) -> str | None:
         """The fixed sentence for a finished job that has no clips."""
         if m.is_failed or m.job_id in running or \
@@ -241,6 +259,8 @@ def create_app(workspace: Path, config: PipelineConfig | None = None,
                 "error": m.error,
                 "progress": progress.get(m.job_id, ""),
                 "running": m.job_id in running,
+                "editing": any(k[0] == m.job_id and v == "rendering"
+                               for k, v in list(editing.items())),
                 "filename": m.source.original_filename if m.source else "?",
                 "duration": m.source.duration_sec if m.source else 0,
                 "warning": zero_clip_warning(d, m),
@@ -286,6 +306,8 @@ def create_app(workspace: Path, config: PipelineConfig | None = None,
                     "video_ready": rendered and not (gate and gate["removed"]),
                     "review": r.model_dump() if r else None,
                     "gate": gate,
+                    "edit_state": edit_state(d, jid, c.id),
+                    "video_v": video_version(d, c.id),
                 })
             detail["metrics"] = job_metrics(d)
         return detail
@@ -315,6 +337,140 @@ def create_app(workspace: Path, config: PipelineConfig | None = None,
                                 adjusted_start=body.adjusted_start,
                                 adjusted_end=body.adjusted_end, note=body.note))
         return {"ok": True, "metrics": job_metrics(d)}
+
+    # ------------------------------------------------------ F64 hand edit
+    def _edit_context(jid: str, cid: int):
+        d = job_dir(jid)
+        m = Manifest.load(d)
+        if not m.is_at_least(Stage.RENDERED) or not m.refined_path:
+            raise HTTPException(409, "the clip is not rendered yet")
+        clip = next((c for c in RefinedSet.load(d / m.refined_path).clips
+                     if c.id == cid), None)
+        if clip is None:
+            raise HTTPException(404, "unknown clip")
+        dur = (m.source.duration_sec if m.source else None) or clip.end
+        return d, m, clip, float(dur)
+
+    def _edit_layout(d: Path, m: Manifest):
+        """The layout the pipeline rendered this job with (recipe + creator),
+        or None for the face-tracked crop. Best-effort: any problem means
+        the face crop, never a failed edit."""
+        try:
+            from clipforge.recipes import load_recipe, read_record
+            rec = read_record(d)
+            if rec is None:
+                return None
+            recipe = load_recipe(rec["name"])
+            if recipe.layout == "face":
+                return None
+            from clipforge.layout import choose_layout
+            return choose_layout(recipe.layout, workspace, cfg.creator,
+                                 m.ingest.normalized_width,
+                                 m.ingest.normalized_height)
+        except Exception:  # noqa: BLE001 - layout is best-effort
+            print("[edit] layout unavailable, using the face crop")
+            return None
+
+    @app.get("/api/jobs/{jid}/clips/{cid}/edit")
+    def get_edit(jid: str, cid: int = PathParam(ge=0)):
+        d, m, clip, dur = _edit_context(jid, cid)
+        saved = hand_edit.load_edit(d, cid, dur)
+        e = saved
+        if e is None:
+            from clipforge.transcribe.schema import Transcript
+            words = Transcript.load(d / m.transcript_path).words \
+                if m.transcript_path else []
+            e = hand_edit.default_edit(clip, words, dur,
+                                       load_reviews(d).get(cid))
+        w0, w1 = hand_edit.window(min(clip.start, e.ranges[0][0]),
+                                  max(clip.end, e.ranges[-1][1]), dur)
+        return {"edit": e.to_json(), "saved": saved is not None,
+                "window": [round(w0, 3), round(w1, 3)],
+                "clip": [clip.start, clip.end],
+                "source_duration": dur,
+                "state": edit_state(d, jid, cid),
+                "can_reset": hand_edit.auto_path(d, cid).exists(),
+                "limits": {"min_piece": hand_edit.MIN_PIECE_SEC,
+                           "max_total": hand_edit.MAX_TOTAL_SEC}}
+
+    def _render_edit_bg(jid: str, d: Path, e) -> None:
+        try:
+            m = Manifest.load(d)
+            camp = read_job_campaign(d)
+            hand_edit.render_edit(
+                d, e, layout=_edit_layout(d, m),
+                disclosure=camp.disclosure_text if camp else None)
+            with running_lock:
+                editing.pop((jid, e.clip_id), None)
+        except Exception:  # noqa: BLE001 - logged; the page shows "failed"
+            traceback.print_exc()
+            with running_lock:
+                editing[(jid, e.clip_id)] = "failed"
+
+    @app.post("/api/jobs/{jid}/clips/{cid}/edit", status_code=202)
+    def save_edit(jid: str, cid: int = PathParam(ge=0),
+                  body: dict = Body(...)):
+        d, m, clip, dur = _edit_context(jid, cid)
+        try:
+            e = hand_edit.parse_edit(body, cid, dur)
+        except hand_edit.EditError as exc:
+            raise HTTPException(400, str(exc))
+        with running_lock:
+            if jid in running:
+                raise HTTPException(409, "job is already running")
+            if editing.get((jid, cid)) == "rendering":
+                raise HTTPException(409, "this clip is already rendering")
+            editing[(jid, cid)] = "rendering"
+        if sync_pipeline:
+            _render_edit_bg(jid, d, e)
+        else:
+            threading.Thread(target=_render_edit_bg, args=(jid, d, e),
+                             daemon=True).start()
+        return {"ok": True}
+
+    @app.post("/api/jobs/{jid}/clips/{cid}/edit/reset")
+    def reset_edit(jid: str, cid: int = PathParam(ge=0)):
+        d, _m, _clip, _dur = _edit_context(jid, cid)
+        with running_lock:
+            if editing.get((jid, cid)) == "rendering":
+                raise HTTPException(409, "this clip is already rendering")
+        try:
+            hand_edit.reset_edit(d, cid)
+        except hand_edit.EditError as exc:
+            raise HTTPException(400, str(exc))
+        with running_lock:
+            editing.pop((jid, cid), None)
+        return {"ok": True}
+
+    @app.get("/api/jobs/{jid}/source")
+    def source_video(jid: str):
+        """The job's working copy, for the editor's monitor (F64)."""
+        d = job_dir(jid)
+        m = Manifest.load(d)
+        p = d / m.ingest.normalized_video if m.ingest else None
+        if p is None or not p.exists():
+            raise HTTPException(404, "source not ready")
+        return FileResponse(p, media_type="video/mp4")
+
+    @app.get("/api/jobs/{jid}/waveform")
+    def source_waveform(jid: str, start: float = Query(...),
+                        end: float = Query(...)):
+        d = job_dir(jid)
+        m = Manifest.load(d)
+        dur = m.source.duration_sec if m.source else None
+        if m.ingest is None or dur is None:
+            raise HTTPException(404, "source not ready")
+        if not (math.isfinite(start) and math.isfinite(end)
+                and 0 <= start < end <= dur + 1e-3
+                and end - start <= hand_edit.MAX_WAVE_SEC):
+            raise HTTPException(400, "waveform range is out of bounds")
+        try:
+            peaks = hand_edit.waveform(d / m.ingest.normalized_video,
+                                       start, min(end, dur))
+        except (hand_edit.EditError, OSError) as exc:
+            print(f"[edit] waveform failed: {type(exc).__name__}")
+            raise HTTPException(500, "The waveform could not be read.")
+        return {"rate": hand_edit.WAVE_RATE, "start": start, "peaks": peaks}
 
     @app.post("/api/jobs/{jid}/export-examples")
     def export_feedback(jid: str):
