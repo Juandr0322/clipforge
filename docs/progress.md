@@ -2,6 +2,7 @@
 <!-- Newest entry at the top. The lead adds one entry per feature attempt.
      Every agent reads the top of this file first, so keep entries to 1–2 lines. -->
 
+- 2026-11-19 · F63 · built · CLIPFORGE_ENCODER=x264|nvenc|auto: NVENC clip renders on an RTX GPU with a cached test encode, x264 redo on any NVENC failure; default unchanged; doctor shows it. Needs a timed run on Diego's 4070.
 - 2026-11-19 · F62 · built · review page shows the shadow gate per clip (keep / would drop + failed checks as fixed labels, dashed outline), a drop count in the metrics line, and seg N + campaign on recorded jobs. Also a JuanCode-style monotone reskin (CSS only). Browser tests pending on Diego's PC.
 - 2026-11-19 · F61 · built · `clipforge doctor --campaign ID --channel NAME` pre-flight check; record/fetch now find streamlink and yt-dlp next to the venv Python (they failed when the venv was not activated).
 - 2026-11-17 · F58, F59 · fix · recorded jobs carry capture_segment.json (session, index, offset); the gate removes a clip that duplicates a kept clip of an earlier job of the same recording, so the segment overlap never yields the same moment twice.

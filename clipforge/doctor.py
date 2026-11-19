@@ -202,12 +202,29 @@ def check_workspace(workspace: Path) -> Result:
     return Result(OK, "workspace", str(workspace))
 
 
+def check_encoder() -> Result:
+    """F63: which encoder renders will use, and whether NVENC works here."""
+    from clipforge.render import encoder
+    choice = encoder.choice_from_env()
+    works = encoder.probe_nvenc()
+    if choice == "x264":
+        if works:
+            return Result(OK, "encoder", "x264 (NVENC works here: "
+                          "CLIPFORGE_ENCODER=auto renders faster)")
+        return Result(OK, "encoder", "x264")
+    if works:
+        return Result(OK, "encoder", f"NVENC ({choice})")
+    return Result(WARN, "encoder", f"CLIPFORGE_ENCODER={choice} but NVENC "
+                  "does not work here (driver or ffmpeg build): renders "
+                  "use x264")
+
+
 def run_doctor(workspace: Path, campaign_id: str | None = None,
                channel: str | None = None) -> list[Result]:
     workspace = Path(workspace)
     results = [check_workspace(workspace), check_disk(workspace),
                check_ffmpeg(), check_streamlink(), check_ytdlp(),
-               *check_model(), check_gate(),
+               *check_model(), check_gate(), check_encoder(),
                *check_campaign(workspace, campaign_id, channel)]
     recipe = None
     if campaign_id:

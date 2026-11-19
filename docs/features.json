@@ -1373,6 +1373,29 @@
       ],
       "passes": false,
       "notes": "Built on launch night so shadow-mode gate decisions can be judged while reviewing (tuning Mon Nov 23). Browser tests still to run on Diego's PC."
+    },
+    {
+      "id": "F63",
+      "title": "Optional NVENC encoder for clip renders (CLIPFORGE_ENCODER=x264|nvenc|auto), falling back to x264 so it never fails a render",
+      "priority": 51,
+      "area": [
+        "clipforge/doctor.py",
+        "clipforge/capture/__init__.py",
+        "clipforge/cli.py",
+        "tests/test_doctor.py"
+      ],
+      "depends_on": [
+        "F60"
+      ],
+      "acceptance": [
+        "default (unset or junk setting) renders with exactly main's x264 arguments and never probes the GPU",
+        "nvenc/auto use h264_nvenc when a one-time cached test encode works; otherwise x264",
+        "a failed NVENC render is redone with x264 and NVENC is off for the rest of the process, logged once",
+        "`clipforge doctor` reports the encoder and whether NVENC works",
+        "on Diego's RTX 4070: a real job renders with CLIPFORGE_ENCODER=nvenc, verify_render passes, and render time drops (to measure)"
+      ],
+      "passes": false,
+      "notes": "Speed step after launch week (SPEC Group E). Real NVENC untested in the Linux sandbox (no GPU): needs the run on Diego's PC."
     }
   ]
 }

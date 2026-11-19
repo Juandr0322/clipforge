@@ -22,6 +22,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 
+from clipforge.render import encoder
 from clipforge.ingest.ingest import parse_probe, probe
 from clipforge.reframe.detect import CropPath
 
@@ -175,19 +176,29 @@ def render_clip(normalized_video: Path, out_path: Path, start: float,
                     "-i", str(audio_layer)]
         audio_args = ["-filter_complex", graph, "-map", "0:v:0",
                       "-vf", vf, "-map", "[aout]"]
-    _run([
-        "ffmpeg", "-y",
-        "-ss", f"{start:.3f}", "-t", f"{duration:.3f}",
-        "-i", str(normalized_video),
-        *extra_in,
-        *audio_args,
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
-        "-movflags", "+faststart",
-        *(["-t", f"{total:.3f}"] if end_card_sec > 0 else []),
-        str(out_path),
-    ])
+    def cmd(enc: str) -> list[str]:
+        return [
+            "ffmpeg", "-y",
+            "-ss", f"{start:.3f}", "-t", f"{duration:.3f}",
+            "-i", str(normalized_video),
+            *extra_in,
+            *audio_args,
+            *encoder.video_args(enc),
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
+            "-movflags", "+faststart",
+            *(["-t", f"{total:.3f}"] if end_card_sec > 0 else []),
+            str(out_path),
+        ]
+    enc = encoder.active()
+    try:
+        _run(cmd(enc))
+    except RenderError:
+        if enc != "nvenc":
+            raise
+        # F63: NVENC never fails a render; x264 redoes it
+        encoder.mark_broken()
+        _run(cmd("x264"))
     if sendcmd_path and sendcmd_path.exists():
         sendcmd_path.unlink()
 
