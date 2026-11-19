@@ -1348,6 +1348,31 @@
       ],
       "passes": true,
       "notes": "Built 2026-11-19 on launch night. The doctor found the bug it was written for: RealFetcher used shutil.which only, so record/fetch failed with 'streamlink is not installed' whenever the venv was not activated."
+    },
+    {
+      "id": "F62",
+      "title": "Review page shows the quality gate: each clip's decision and failed checks, a per-job count, and which recording segment and campaign a job is",
+      "priority": 51,
+      "area": [
+        "clipforge/doctor.py",
+        "clipforge/capture/__init__.py",
+        "clipforge/cli.py",
+        "tests/test_doctor.py"
+      ],
+      "depends_on": [
+        "F59",
+        "F58",
+        "F57"
+      ],
+      "acceptance": [
+        "GET /api/jobs/{id} gives each clip a gate summary (decision, mode, strikes, failed checks as fixed labels) or null; a missing or damaged report never fails the route",
+        "a clip removed in enforce mode has video_ready false",
+        "GET /api/jobs and job detail give segment {session, index} and campaign id, or null",
+        "each card shows a gate line; clips the gate would drop are outlined dashed; the metrics line counts drops; filter counts are unchanged",
+        "junk report sections (wrong types, lists as names) give null or skip the bad check, fuzz-tested"
+      ],
+      "passes": false,
+      "notes": "Built on launch night so shadow-mode gate decisions can be judged while reviewing (tuning Mon Nov 23). Browser tests still to run on Diego's PC."
     }
   ]
 }

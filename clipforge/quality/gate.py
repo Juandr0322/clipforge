@@ -427,6 +427,45 @@ def _overlap(a, b) -> float:
     return inter / min(a.end - a.start, b.end - b.start)
 
 
+# ---------------------------------------------------------------- page
+PAGE_LABELS = {
+    "media_readable": "render unreadable", "duration_limits": "wrong length",
+    "campaign_rules": "breaks campaign rules", "duplicate": "duplicate moment",
+    "speech_first_3s": "no speech in first 3 s",
+    "words_per_sec": "too little talking", "stranger_check": "needs backstory",
+    "loudness_peak": "no loud moment", "hook_score": "weak hook",
+}
+
+
+def page_summary(gate) -> dict | None:
+    """The clip report's gate section as the review page shows it: decision,
+    mode, strikes and the failed checks as fixed labels. A missing or junk
+    section gives None, never an error (the report is hand-readable JSON)."""
+    if not isinstance(gate, dict):
+        return None
+    decision, mode = gate.get("decision"), gate.get("mode")
+    if not (isinstance(decision, str) and isinstance(mode, str)) \
+            or decision not in ("keep", "remove") or mode not in MODES:
+        return None
+
+    def count(v):
+        return v if isinstance(v, int) and not isinstance(v, bool) else 0
+    failed = []
+    checks = gate.get("checks")
+    for c in checks if isinstance(checks, list) else []:
+        if (isinstance(c, dict) and c.get("result") == "fail"
+                and isinstance(c.get("name"), str)
+                and c["name"] in PAGE_LABELS):
+            kind = c.get("kind")
+            failed.append({"name": c["name"], "kind": kind
+                           if kind in ("hard", "soft") else "soft",
+                           "label": PAGE_LABELS[c["name"]]})
+    return {"decision": decision, "mode": mode,
+            "strikes": count(gate.get("strikes")),
+            "max_strikes": count(gate.get("max_strikes")),
+            "removed": gate.get("removed") is True, "failed": failed}
+
+
 # ---------------------------------------------------------------- report
 def gate_report(workspace: Path) -> str:
     """Counts per check and result, per strike total, per decision."""

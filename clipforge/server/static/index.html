@@ -228,6 +228,10 @@
   .empty, .nomatch { color:var(--dim); font-size:15px; }
   a.qa { color:var(--dim); }
   a.qa:hover { color:var(--text); }
+  .clip .gate { font-family:var(--mono); font-size:11.5px; color:var(--dim);
+    padding:6px 10px; border-radius:10px; background:var(--panel2); border:1px solid var(--line); }
+  .clip.gated .gate { color:var(--text); border-style:dashed; border-color:var(--dim); }
+  .clip.gated { border-style:dashed; }
   ::selection { background:color-mix(in srgb, var(--text) 25%, transparent); }
   /* phone: the job list sits above the clip detail instead of beside it */
   @media (max-width:700px) {
@@ -554,11 +558,12 @@ function renderJobs(jobs) {
     if (!e) { e = buildJobEl(j.job_id); jobEls.set(j.job_id, e); }
     e.el.classList.toggle("active", j.job_id === currentJob);
     e.name.textContent = j.filename;
-    e.name.title = j.filename;
+    e.name.title = j.filename + (j.campaign ? " · campaign " + j.campaign : "") +
+      (j.segment ? " · recording " + j.segment.session : "");
     const failed = j.failed && !j.running;      // a retry in progress is not "failed"
     e.stage.classList.toggle("failed", failed);
     e.stage.classList.toggle("warn", !failed && !j.running && !!j.warning);
-    e.stage.textContent =
+    e.stage.textContent = (j.segment ? `seg ${j.segment.index} · ` : "") +
       (failed ? "FAILED" : (j.warning && !j.running) ? "NO CLIPS" : j.stage) +
       (j.progress && j.stage !== "rendered" ? " · " + j.progress : "") +
       " · " + Math.round(j.duration) + "s";
@@ -684,9 +689,17 @@ async function renderDetail(jobId) {
     D.exportText.textContent =
       `job metrics: ${m.reviewed}/${j.clips.length} reviewed` +
       (m.approval_rate !== null ? " · approval " + (m.approval_rate*100).toFixed(0) + "%" : "") +
-      ` · avg trim ${m.avg_trim_adjustment_sec}s`;
+      ` · avg trim ${m.avg_trim_adjustment_sec}s` + gateSummary(j);
   }
   syncClips(j);
+}
+
+function gateSummary(j) {
+  const gated = j.clips.filter(c => c.gate);
+  if (!gated.length) return "";
+  const drops = gated.filter(c => c.gate.decision === "remove").length;
+  const mode = gated[0].gate.mode;
+  return ` · gate (${mode}): ${mode === "shadow" ? "would drop" : "drops"} ${drops} of ${gated.length}`;
 }
 
 function syncClips(j) {
@@ -804,17 +817,18 @@ function buildCard(id, jobId) {
   const qa = h("a", {class: "qa", target: "_blank", rel: "noopener", text: "QA sheet"});
   const qaWrap = h("span", {hidden: ""}, " · ", qa);
   const meta = h("div", {class: "meta"}, score, info, h("br"), reason, qaWrap);
+  const gate = h("div", {class: "gate", hidden: ""});
   const ts = field("start", "start"), te = field("end", "end"), tn = field("note", "note", "note");
   const setBtn = (act, text, title) => h("button", {type: "button", "data-act": act, text, title});
   const approve = h("button", {type: "button", class: "approve", "data-act": "approved", text: "✓ approve"});
   const reject = h("button", {type: "button", class: "reject", "data-act": "rejected", text: "✗ reject"});
   const el = h("div", {class: "clip", "data-clip": id, "data-job": jobId},
-    slot, hook, meta,
+    slot, hook, meta, gate,
     h("div", {class: "trim"}, "trim: ",
       ts, setBtn("setstart", "set start", "use the video's current time ( [ )"),
       te, setBtn("setend", "set end", "use the video's current time ( ] )"), tn),
     h("div", {class: "btnrow"}, approve, reject));
-  return {id, jobId, el, slot, video: null, scoreNum: 0, start: 0, decision: null, localAt: 0, hook, score, info, reason, qa, qaWrap, ts, te, tn, approve, reject};
+  return {id, jobId, el, slot, video: null, scoreNum: 0, start: 0, decision: null, localAt: 0, hook, score, info, reason, qa, qaWrap, gate, gated: false, ts, te, tn, approve, reject};
 }
 
 // Fill a field from the server unless the reviewer is editing it.
@@ -841,6 +855,7 @@ function updateCard(card, c, jobId) {
   card.score.textContent = "score " + c.score;
   card.info.textContent = ` · ${c.type} · ${c.duration}s · ${c.start.toFixed(1)}s → ${c.end.toFixed(1)}s`;
   card.reason.textContent = c.reason ? c.reason : "";
+  showGate(card, c.gate);
   card.qaWrap.hidden = !c.video_ready;
   const base = `/api/jobs/${encodeURIComponent(jobId)}/clips/${c.id}`;
   if (c.video_ready) {
@@ -857,6 +872,25 @@ function updateCard(card, c, jobId) {
   setField(card.te, r?.adjusted_end);
   setField(card.tn, r?.note);
   if (!(card.localAt > passStartedAt)) setDecision(card, r ? r.decision : null);
+}
+
+// The quality gate's decision (F59/F62). In shadow mode nothing is removed:
+// the line says what enforce mode would do, so thresholds can be judged.
+function showGate(card, g) {
+  card.gated = !!g && g.decision === "remove";
+  card.el.classList.toggle("gated", card.gated);
+  card.gate.hidden = !g;
+  if (!g) return;
+  const labels = g.failed.map(f => f.label);
+  if (!card.gated) {
+    card.gate.textContent = "gate: keep" +
+      (labels.length ? ` · ${g.strikes}/${g.max_strikes} strikes: ${labels.join(", ")}` : "");
+  } else {
+    const verb = g.removed ? "gate removed" : g.mode === "enforce" ? "gate drops" : "gate would drop";
+    const hard = g.failed.find(f => f.kind === "hard");
+    card.gate.textContent = verb + " · " +
+      (hard ? hard.label : `${g.strikes}/${g.max_strikes} strikes: ${labels.join(", ")}`);
+  }
 }
 
 // remember which fields the reviewer has typed into, so polling never overwrites them

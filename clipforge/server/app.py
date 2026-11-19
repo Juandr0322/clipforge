@@ -32,6 +32,10 @@ from clipforge.highlight.schema import ZERO_CLIPS_WARNING, CandidateSet
 from clipforge.ingest.ingest import SUPPORTED_EXTENSIONS, IngestError, ingest
 from clipforge.pipeline import PipelineConfig, run_pipeline
 from clipforge.refine.refine import RefinedSet
+from clipforge.quality.gate import page_summary
+from clipforge.quality.report import load_report
+from clipforge.campaigns import job_campaign_id
+from clipforge.capture import read_segment_record
 from clipforge.review.store import (
     Review, export_examples, job_metrics, load_reviews, upsert_review,
     workspace_metrics,
@@ -195,6 +199,20 @@ def create_app(workspace: Path, config: PipelineConfig | None = None,
             raise HTTPException(409, "job is already running")
         return {"ok": True}
 
+    def segment_info(d: Path) -> dict | None:
+        """Which recording and segment a recorded job is (F58), else None."""
+        seg = read_segment_record(d)
+        return {"session": seg["session"], "index": seg["index"]} if seg else None
+
+    def clip_gate(d: Path, clip_id: int) -> dict | None:
+        """The gate's decision for one clip as the page shows it (F62). A
+        missing or damaged report only hides the gate line."""
+        try:
+            report = load_report(d, clip_id)
+        except (OSError, ValueError, RecursionError):
+            return None
+        return page_summary(getattr(report, "gate", None)) if report else None
+
     def zero_clip_warning(d: Path, m: Manifest) -> str | None:
         """The fixed sentence for a finished job that has no clips."""
         if m.is_failed or m.job_id in running or \
@@ -226,6 +244,8 @@ def create_app(workspace: Path, config: PipelineConfig | None = None,
                 "filename": m.source.original_filename if m.source else "?",
                 "duration": m.source.duration_sec if m.source else 0,
                 "warning": zero_clip_warning(d, m),
+                "campaign": job_campaign_id(d),
+                "segment": segment_info(d),
             })
         return out
 
@@ -242,6 +262,8 @@ def create_app(workspace: Path, config: PipelineConfig | None = None,
             "history": [h.model_dump() for h in m.history],
             "clips": [], "metrics": None,
             "warning": zero_clip_warning(d, m),
+            "campaign": job_campaign_id(d),
+            "segment": segment_info(d),
         }
         if m.candidates_path and (d / m.candidates_path).exists():
             cands = {c.id: c for c in
@@ -254,13 +276,16 @@ def create_app(workspace: Path, config: PipelineConfig | None = None,
             for c in RefinedSet.load(d / m.refined_path).clips:
                 r = reviews.get(c.id)
                 cand = cands.get(c.candidate_id)
+                gate = clip_gate(d, c.id)
                 detail["clips"].append({
                     "id": c.id, "start": c.start, "end": c.end,
                     "duration": round(c.duration, 1),
                     "score": c.score, "hook": c.hook, "type": c.type,
                     "reason": cand.reason if cand else "",
-                    "video_ready": rendered,
+                    # enforce mode deletes a removed clip's video
+                    "video_ready": rendered and not (gate and gate["removed"]),
                     "review": r.model_dump() if r else None,
+                    "gate": gate,
                 })
             detail["metrics"] = job_metrics(d)
         return detail
