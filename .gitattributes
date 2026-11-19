@@ -11,3 +11,5 @@
 *.mkv binary
 *.wav binary
 *.m4a binary
+*.bat text eol=crlf
+*.sh text eol=lf

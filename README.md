@@ -51,6 +51,13 @@ automatically (real environment variables win). `.env` is git-ignored.
 
 ## Run the web app (recommended)
 
+Double-click `start.bat` (Windows), or run `./start.sh` (WSL, Linux, macOS).
+The first run sets up `.venv` and installs requirements; every run starts
+the server and opens http://localhost:8000 in your browser. Close the window
+(or Ctrl+C) to stop. Pass a port to use another one: `start.bat 8001`.
+
+Or by hand:
+
 ```bash
 python -m clipforge.cli serve
 # open http://localhost:8000 — upload a video, wait, review clips
