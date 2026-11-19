@@ -34,6 +34,7 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -76,6 +77,18 @@ BAD_RANGE = "--from must be before --to (times like 1:10:00 or 4200)."
 
 class CaptureError(Exception):
     """A capture step failed (fixed sentence)."""
+
+
+def find_tool(name: str) -> str | None:
+    """A command-line tool on PATH, or next to the running Python (the venv's
+    bin/ or Scripts/ folder): `.venv/bin/python -m clipforge.cli record`
+    works without activating the venv."""
+    return shutil.which(name) or shutil.which(
+        name, path=str(Path(sys.executable).parent))
+
+
+def _with_tool(cmd: list[str], path: str) -> list[str]:
+    return [path, *cmd[1:]]
 
 
 def channel_url(platform: str, channel: str) -> str:
@@ -172,7 +185,7 @@ class RealFetcher:
 
     @staticmethod
     def _need(tool: str, pkg: str) -> str:
-        path = shutil.which(tool)
+        path = find_tool(tool)
         if not path:
             raise CaptureError(NOT_INSTALLED.format(tool=tool, pkg=pkg))
         return path
@@ -187,8 +200,9 @@ class RealFetcher:
         return sl, ff
 
     def start_recording(self, url, pieces_dir, piece_sec):
-        self._need("streamlink", "streamlink")
+        exe = self._need("streamlink", "streamlink")
         sl_cmd, ff_cmd = self.record_commands(url, pieces_dir, piece_sec)
+        sl_cmd = _with_tool(sl_cmd, exe)
         sl = subprocess.Popen(sl_cmd, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL)
         ff = subprocess.Popen(ff_cmd, stdin=sl.stdout,
@@ -201,8 +215,9 @@ class RealFetcher:
                 "%(uploader_id)s", url]
 
     def video_owner(self, url):
-        self._need("yt-dlp", "yt-dlp")
-        p = subprocess.run(self.owner_command(url), capture_output=True,
+        exe = self._need("yt-dlp", "yt-dlp")
+        p = subprocess.run(_with_tool(self.owner_command(url), exe),
+                           capture_output=True,
                            text=True, encoding="utf-8", errors="replace",
                            timeout=120)
         out = p.stdout.strip().splitlines()
@@ -218,8 +233,9 @@ class RealFetcher:
         return cmd + [url]
 
     def download(self, url, out, start, end):
-        self._need("yt-dlp", "yt-dlp")
-        p = subprocess.run(self.download_command(url, out, start, end),
+        exe = self._need("yt-dlp", "yt-dlp")
+        p = subprocess.run(_with_tool(self.download_command(url, out, start,
+                                                            end), exe),
                            capture_output=True, text=True, encoding="utf-8",
                            errors="replace")
         if p.returncode != 0 or not Path(out).exists():

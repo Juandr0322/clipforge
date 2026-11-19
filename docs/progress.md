@@ -2,6 +2,7 @@
 <!-- Newest entry at the top. The lead adds one entry per feature attempt.
      Every agent reads the top of this file first, so keep entries to 1–2 lines. -->
 
+- 2026-11-19 · F61 · built · `clipforge doctor --campaign ID --channel NAME` pre-flight check; record/fetch now find streamlink and yt-dlp next to the venv Python (they failed when the venv was not activated).
 - 2026-11-17 · F58, F59 · fix · recorded jobs carry capture_segment.json (session, index, offset); the gate removes a clip that duplicates a kept clip of an earlier job of the same recording, so the segment overlap never yields the same moment twice.
 - 2026-11-17 · F60 · built · fast ingest: stream-copy sources already in the working format (Twitch/Kick recordings), checked with re-encode fallback; proxy capped at 30 fps, ultrafast, 1 s keyframes. 120 s 1080p60 segment: ingest 90.3 s -> 15.9 s on 2 cores. Pulled forward from C1 so launch night keeps up with live segments.
 - 2026-11-17 · F57 · fix · campaigns without music_rule now default to no_added_music (research: campaign clips are commercial use). F58 notes corrected: streamlink 8.6.3 drops Twitch ad segments itself; requirements pin streamlink>=8.6.

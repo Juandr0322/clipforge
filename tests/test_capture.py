@@ -240,7 +240,7 @@ def test_real_commands_have_no_login_or_ad_options(tmp_path):
 
 
 def test_real_fetcher_says_how_to_install(monkeypatch, tmp_path):
-    monkeypatch.setattr("shutil.which", lambda t: None)
+    monkeypatch.setattr("shutil.which", lambda t, *a, **k: None)
     with pytest.raises(CaptureError, match="pip install streamlink"):
         RealFetcher().start_recording("https://www.twitch.tv/ron", tmp_path,
                                       10)

@@ -1327,6 +1327,27 @@
       ],
       "passes": true,
       "notes": "Built 2026-11-17 ahead of launch night. Measured on a 2-core sandbox with a 120 s 1080p60 Twitch-shaped segment: ingest 90.3 s -> 15.9 s. Reframe samples the proxy by time at 5 fps, so the 30 fps cap does not change crop paths. NVENC, prompt caching and the rest of C1 are still to do."
+    },
+    {
+      "id": "F61",
+      "title": "`clipforge doctor`: pre-flight check before a recording night; tools found next to the running Python",
+      "priority": 51,
+      "area": [
+        "clipforge/doctor.py",
+        "clipforge/capture/__init__.py",
+        "clipforge/cli.py",
+        "tests/test_doctor.py"
+      ],
+      "depends_on": [
+        "F57",
+        "F58"
+      ],
+      "acceptance": [
+        "doctor prints OK/WARN/FAIL with a fix for: workspace writable, free disk, ffmpeg, streamlink (>= 8.6, twitch and kick plugins), yt-dlp, highlight engine (mock fails, not Sonnet 5.5 warns), API key set (never printed), gate mode, campaigns.json, the campaign, the channel, the creator layout; exit 1 on any FAIL (tests)",
+        "streamlink and yt-dlp are found on PATH or next to sys.executable, so `.venv/bin/python -m clipforge.cli record` works without activating the venv (test)"
+      ],
+      "passes": true,
+      "notes": "Built 2026-11-19 on launch night. The doctor found the bug it was written for: RealFetcher used shutil.which only, so record/fetch failed with 'streamlink is not installed' whenever the venv was not activated."
     }
   ]
 }

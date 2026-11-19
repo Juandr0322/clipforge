@@ -11,6 +11,7 @@ Usage:
     python -m clipforge.cli record <channel> --campaign ID [--segment 5m]
     python -m clipforge.cli fetch <vod url> --campaign ID [--from --to]
     python -m clipforge.cli gate report
+    python -m clipforge.cli doctor --campaign ID --channel NAME
     python -m clipforge.cli pipeline <job_id> --campaign ID
 """
 import argparse
@@ -281,6 +282,11 @@ def main() -> int:
     pf.add_argument("--creator", default=None)
     pf.add_argument("--workspace", default=str(DEFAULT_WS))
 
+    pd = sub.add_parser("doctor", help="Pre-flight check before recording")
+    pd.add_argument("--campaign", default=None)
+    pd.add_argument("--channel", default=None)
+    pd.add_argument("--workspace", default=str(DEFAULT_WS))
+
     pg = sub.add_parser("gate", help="Quality gate log (F59)")
     pg.add_argument("action", choices=["report"])
     pg.add_argument("--workspace", default=str(DEFAULT_WS))
@@ -520,6 +526,17 @@ def main() -> int:
         return campaigns_command(args)
     if args.cmd in ("record", "fetch"):
         return capture_command(args)
+    if args.cmd == "doctor":
+        from clipforge.doctor import FAIL, run_doctor
+        results = run_doctor(Path(args.workspace),
+                             (args.campaign or "").strip().lower() or None,
+                             args.channel)
+        for r in results:
+            print(r.line())
+        bad = sum(r.status == FAIL for r in results)
+        print("ready to record" if not bad else f"{bad} problem(s) to fix "
+              "before recording")
+        return 1 if bad else 0
     if args.cmd == "gate":
         from clipforge.quality.gate import gate_report
         print(gate_report(Path(args.workspace)))
