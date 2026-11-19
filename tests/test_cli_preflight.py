@@ -3,6 +3,7 @@ CLI preflight: missing ffmpeg/ffprobe and a busy port give a clear message
 and exit code 2 (serve still starts without ffmpeg) instead of a traceback or
 a late uvicorn bind error. Only localhost sockets are used.
 """
+import os
 import socket
 import sys
 
@@ -266,6 +267,96 @@ def test_serve_with_free_port_prints_running_line(tmp_path, monkeypatch,
     out, err = capsys.readouterr()
     assert f"ClipForge running at http://127.0.0.1:{port}" in out
     assert "WARNING" not in err and len(uvicorn_calls) == 1
+
+
+@pytest.fixture
+def serve_env(monkeypatch):
+    """serve with ffmpeg present and every port free; CLIPFORGE_PORT/HOST
+    unset unless the test sets them. Returns the (host, port) probed."""
+    for name in (cli.PORT_ENV, cli.HOST_ENV):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(cli.shutil, "which", lambda n, *a, **k: f"/bin/{n}")
+    probed = []
+    monkeypatch.setattr(cli, "port_problem",
+                        lambda host, port: probed.append((host, port)))
+    return probed
+
+
+def test_serve_port_defaults_to_8100(tmp_path, monkeypatch, capsys,
+                                     serve_env, uvicorn_calls):
+    assert run_cli(monkeypatch, "serve", "--workspace", str(tmp_path)) == 0
+    assert serve_env == [("127.0.0.1", 8100)]
+    assert uvicorn_calls[0]["port"] == 8100
+    assert uvicorn_calls[0]["host"] == "127.0.0.1"
+    assert "http://127.0.0.1:8100" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value", ["8123", " 8123 "])
+def test_serve_port_from_env(tmp_path, monkeypatch, serve_env, uvicorn_calls,
+                             value):
+    monkeypatch.setenv("CLIPFORGE_PORT", value)
+    assert run_cli(monkeypatch, "serve", "--workspace", str(tmp_path)) == 0
+    assert serve_env == [("127.0.0.1", 8123)]
+    assert uvicorn_calls[0]["port"] == 8123
+
+
+@pytest.mark.parametrize("value", ["   ", ""])
+def test_serve_blank_port_env_counts_as_unset(tmp_path, monkeypatch,
+                                              serve_env, uvicorn_calls, value):
+    monkeypatch.setenv("CLIPFORGE_PORT", value)
+    assert run_cli(monkeypatch, "serve", "--workspace", str(tmp_path)) == 0
+    assert uvicorn_calls[0]["port"] == 8100
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "65536", "-1", "80.5", "8e3"])
+def test_serve_junk_port_env_exits_2_without_starting(tmp_path, monkeypatch,
+                                                      capsys, serve_env,
+                                                      uvicorn_calls, value):
+    """A junk port is an error, not a silent fallback to 8100."""
+    monkeypatch.setenv("CLIPFORGE_PORT", value)
+    rc = run_cli(monkeypatch, "serve", "--workspace", str(tmp_path))
+    out, err = capsys.readouterr()
+    assert rc == 2 and not uvicorn_calls and not serve_env
+    assert err.strip() == ("SERVE FAILED: CLIPFORGE_PORT must be a port "
+                           "number from 1 to 65535")
+    assert "running at" not in out and "Traceback" not in err
+
+
+def test_serve_port_flag_overrides_env(tmp_path, monkeypatch, serve_env,
+                                       uvicorn_calls):
+    monkeypatch.setenv("CLIPFORGE_PORT", "abc")      # not even looked at
+    assert run_cli(monkeypatch, "serve", "--workspace", str(tmp_path),
+                   "--port", "8555") == 0
+    assert serve_env == [("127.0.0.1", 8555)]
+    assert uvicorn_calls[0]["port"] == 8555
+
+
+def test_serve_host_from_env_and_flag(tmp_path, monkeypatch, serve_env,
+                                      uvicorn_calls):
+    monkeypatch.setenv("CLIPFORGE_HOST", "localhost")
+    assert run_cli(monkeypatch, "serve", "--workspace", str(tmp_path)) == 0
+    assert run_cli(monkeypatch, "serve", "--workspace", str(tmp_path),
+                   "--host", "127.0.0.1") == 0
+    assert [c["host"] for c in uvicorn_calls] == ["localhost", "127.0.0.1"]
+
+
+def test_serve_reads_port_from_dotenv_file(tmp_path, monkeypatch, serve_env,
+                                           uvicorn_calls):
+    """End to end through the real load_env, with a temp .env (never the
+    repo's)."""
+    from clipforge import settings
+    env_file = tmp_path / ".env"
+    env_file.write_text("CLIPFORGE_PORT=8124\n", encoding="utf-8",
+                        newline="\n")
+    real_load_env = settings.load_env
+    monkeypatch.setattr(cli, "load_env", lambda: real_load_env(env_file))
+    monkeypatch.setattr(sys, "argv", ["clipforge", "serve", "--workspace",
+                                      str(tmp_path / "ws")])
+    try:
+        assert cli.main() == 0
+    finally:
+        os.environ.pop("CLIPFORGE_PORT", None)
+    assert uvicorn_calls[0]["port"] == 8124
 
 
 def test_port_problem_unit(busy_port):

@@ -19,6 +19,7 @@ import datetime
 import errno
 import functools
 import json
+import os
 import re
 import shutil
 import socket
@@ -31,6 +32,24 @@ from clipforge.ingest.ingest import IngestError, ingest
 from clipforge.settings import load_env
 
 DEFAULT_WS = Path.home() / "clipforge-workspace"
+DEFAULT_PORT = 8100
+PORT_ENV = "CLIPFORGE_PORT"
+HOST_ENV = "CLIPFORGE_HOST"
+
+
+def serve_port() -> int | str:
+    """--port default: $CLIPFORGE_PORT (from env or .env), else 8100.
+
+    Unlike other env settings (docs/LESSONS.md: junk counts as unset), a junk
+    port is an error sentence: silently falling back to 8100 would start the
+    server somewhere the user did not ask for.
+    """
+    raw = (os.environ.get(PORT_ENV) or "").strip()
+    if not raw:
+        return DEFAULT_PORT
+    if not raw.isdigit() or not 1 <= int(raw) <= 65535:
+        return f"{PORT_ENV} must be a port number from 1 to 65535"
+    return int(raw)
 
 FFMPEG_FIX = ("Windows: winget install Gyan.FFmpeg, then open a new terminal; "
               "macOS: brew install ffmpeg; Linux: sudo apt install ffmpeg")
@@ -212,8 +231,13 @@ def main() -> int:
 
     pv = sub.add_parser("serve", help="Start the ClipForge web app")
     pv.add_argument("--workspace", default=str(DEFAULT_WS))
-    pv.add_argument("--host", default="127.0.0.1")
-    pv.add_argument("--port", type=int, default=8000)
+    pv.add_argument("--host", default=None,
+                    help=f"address to listen on (default: ${HOST_ENV}, "
+                         "else 127.0.0.1)")
+    pv.add_argument("--port", type=int, default=None,
+                    help=f"port to listen on (default: ${PORT_ENV}, else "
+                         f"{DEFAULT_PORT}); a busy port is an error, never "
+                         "swapped for another")
 
     ps = sub.add_parser("status", help="Show a job's manifest")
     ps.add_argument("job_id")
@@ -490,6 +514,13 @@ def main() -> int:
         return 0
 
     if args.cmd == "serve":
+        if args.port is None:
+            args.port = serve_port()
+            if isinstance(args.port, str):
+                print(f"SERVE FAILED: {args.port}", file=sys.stderr)
+                return 2
+        args.host = (args.host or (os.environ.get(HOST_ENV) or "").strip()
+                     or "127.0.0.1")
         problem = port_problem(args.host, args.port)
         if problem:
             print(problem, file=sys.stderr)

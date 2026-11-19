@@ -27,7 +27,14 @@ if not defined CLIPFORGE_HL (
     findstr /b /c:"CLIPFORGE_HL=" .env >nul 2>&1 || set "CLIPFORGE_HL=anthropic:claude-sonnet-5-5"
 )
 
-set "PORT=8000"
+rem Port: first argument, else CLIPFORGE_PORT (environment, then .env), else 8100.
+rem A busy port is an error; ClipForge never picks another one.
+set "PORT=8100"
+if defined CLIPFORGE_PORT (
+    set "PORT=%CLIPFORGE_PORT%"
+) else (
+    for /f "tokens=1,* delims==" %%a in ('findstr /b /c:"CLIPFORGE_PORT=" .env 2^>nul') do set "PORT=%%b"
+)
 if not "%~1"=="" set "PORT=%~1"
 
 rem Open the browser once the server answers (up to 60 s), in the background.

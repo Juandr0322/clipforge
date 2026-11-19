@@ -16,7 +16,13 @@ if [ -z "${CLIPFORGE_HL:-}" ] && ! grep -q '^CLIPFORGE_HL=' .env 2>/dev/null; th
     export CLIPFORGE_HL="anthropic:claude-sonnet-5-5"
 fi
 
-PORT="${1:-8000}"
+# Port: first argument, else CLIPFORGE_PORT (environment, then .env), else 8100.
+# A busy port is an error; ClipForge never picks another one.
+PORT="${1:-${CLIPFORGE_PORT:-}}"
+if [ -z "$PORT" ]; then
+    PORT="$(sed -n 's/^CLIPFORGE_PORT=//p' .env 2>/dev/null | tail -n 1 | tr -d '\r\t ' || true)"
+fi
+PORT="${PORT:-8100}"
 URL="http://localhost:${PORT}"
 
 open_browser() {

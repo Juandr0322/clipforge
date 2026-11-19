@@ -3,7 +3,7 @@ Module 7b — ClipForge web server.
 
 Single-user prototype server. Run with:
     python -m clipforge.cli serve
-Then open http://localhost:8000
+Then open http://localhost:8100 (or the CLIPFORGE_PORT set in .env)
 
 Design notes for later scaling (deliberately NOT built yet):
   - jobs run in a background thread pool (fine for one user; swap for a
