@@ -20,7 +20,7 @@ import traceback
 import uuid
 from pathlib import Path
 
-from fastapi import Body, FastAPI, HTTPException, Query, UploadFile
+from fastapi import Body, FastAPI, Form, HTTPException, Query, UploadFile
 from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
@@ -38,6 +38,7 @@ from clipforge.campaigns import job_campaign_id, read_job_campaign
 from clipforge.capture import read_segment_record
 from clipforge import edit as hand_edit
 from clipforge.common.errors import page_error
+from clipforge import styles as style_lib
 from clipforge.review.store import (
     Review, export_examples, job_metrics, load_reviews, upsert_review,
     workspace_metrics,
@@ -159,8 +160,12 @@ def create_app(workspace: Path, config: PipelineConfig | None = None,
     # blocking copy + ffmpeg ingest never stalls the event loop (and with it
     # every other request).
     @app.post("/api/jobs")
-    def create_job(file: UploadFile):
+    def create_job(file: UploadFile, category: str | None = Form(None)):
         name = _clean_filename(file.filename)
+        category = (category or "").strip() or None
+        if category is not None and category not in {
+                c["id"] for c in style_lib.categories(workspace)}:
+            raise HTTPException(400, style_lib.BAD_CATEGORY)
         ext = Path(name).suffix.lower()
         if ext not in SUPPORTED_EXTENSIONS:
             raise HTTPException(
@@ -193,8 +198,120 @@ def create_app(workspace: Path, config: PipelineConfig | None = None,
                 raise HTTPException(500, "Could not process the upload")
         finally:
             shutil.rmtree(stage_dir, ignore_errors=True)
+        if category is not None:
+            try:
+                style_lib.write_job_style(workspace / m.job_id, category)
+            except OSError:
+                print("[styles] style.json not written; editing without a style")
         start_run(m.job_id)
         return {"job_id": m.job_id}
+
+    # ------------------------------------------------------ F65 style library
+    analyzing: dict[str, int] = {}          # category -> references in progress
+    ref_failed: dict[str, int] = {}         # category -> rejected this server run
+
+    def _cat(cat: str) -> dict:
+        meta = next((c for c in style_lib.categories(workspace)
+                     if c["id"] == cat), None)
+        if meta is None:
+            raise HTTPException(404, "unknown video type")
+        return meta
+
+    def _summary(meta: dict) -> dict:
+        prof = style_lib.load_profile(workspace, meta["id"])
+        return {"id": meta["id"], "label": meta["label"],
+                "recipe": meta["recipe"], "refs": meta["refs"],
+                "analyzing": analyzing.get(meta["id"], 0),
+                "failed": ref_failed.get(meta["id"], 0),
+                "profile": prof,
+                "text": style_lib.style_text(prof, meta["label"]) if prof
+                else ""}
+
+    @app.get("/api/styles")
+    def list_styles():
+        return {"started": style_lib.library_started(workspace),
+                "categories": [_summary(c)
+                               for c in style_lib.categories(workspace)]}
+
+    @app.post("/api/styles/start")
+    def start_styles():
+        style_lib.styles_root(workspace).mkdir(parents=True, exist_ok=True)
+        return {"ok": True}
+
+    @app.get("/api/styles/{cat}")
+    def get_style(cat: str):
+        meta = _cat(cat)
+        out = _summary(meta)
+        out["references"] = [
+            {k: r.get(k) for k in ("id", "title", "views", "likes", "added",
+                                   "features")}
+            for r in style_lib.list_refs(workspace, cat)]
+        return out
+
+    def _analyze_bg(cat: str, path: Path, stage_dir: Path, meta: dict):
+        try:
+            from clipforge.reframe.detect import get_detector
+            from clipforge.transcribe.backends import get_transcriber
+            c = cfg.resolve()
+            style_lib.add_reference(
+                workspace, cat, path, transcriber=get_transcriber(c.asr_engine),
+                detector=get_detector(c.detector), **meta)
+        except style_lib.StyleError as exc:
+            print(f"[styles] reference rejected: {exc}")
+            with running_lock:
+                ref_failed[cat] = ref_failed.get(cat, 0) + 1
+        except Exception:  # noqa: BLE001 - logged, the count drops
+            traceback.print_exc()
+            with running_lock:
+                ref_failed[cat] = ref_failed.get(cat, 0) + 1
+        finally:
+            shutil.rmtree(stage_dir, ignore_errors=True)   # never keep the video
+            with running_lock:
+                analyzing[cat] = max(0, analyzing.get(cat, 1) - 1)
+
+    @app.post("/api/styles/{cat}/refs", status_code=202)
+    def add_style_ref(cat: str, file: UploadFile,
+                      views: str | None = Form(None),
+                      likes: str | None = Form(None),
+                      title: str | None = Form(None)):
+        _cat(cat)
+        name = _clean_filename(file.filename)
+        if Path(name).suffix.lower() not in SUPPORTED_EXTENSIONS:
+            raise HTTPException(400, style_lib.BAD_REFERENCE)
+
+        def count(v):
+            v = (v or "").replace(",", "").strip()
+            if not v:
+                return None
+            if not v.isdigit() or len(v) > 15:
+                raise HTTPException(400, "Views and likes must be whole numbers.")
+            return int(v)
+        meta = {"views": count(views), "likes": count(likes), "title": title}
+        stage_dir = workspace / ".uploads" / ("ref_" + uuid.uuid4().hex[:8])
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        tmp = stage_dir / name
+        try:
+            with tmp.open("wb") as f:
+                shutil.copyfileobj(file.file, f)
+        except OSError:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+            raise HTTPException(400, "Could not store the uploaded file")
+        with running_lock:
+            analyzing[cat] = analyzing.get(cat, 0) + 1
+        if sync_pipeline:
+            _analyze_bg(cat, tmp, stage_dir, meta)
+        else:
+            threading.Thread(target=_analyze_bg,
+                             args=(cat, tmp, stage_dir, meta),
+                             daemon=True).start()
+        return {"ok": True}
+
+    @app.delete("/api/styles/{cat}/refs/{ref_id}")
+    def delete_style_ref(cat: str, ref_id: str):
+        _cat(cat)
+        if not style_lib.delete_ref(workspace, cat, ref_id):
+            raise HTTPException(404, "unknown reference")
+        return {"ok": True}
 
     @app.post("/api/jobs/{jid}/rerun")
     def rerun(jid: str):

@@ -460,6 +460,7 @@ class AnthropicHighlighter(Highlighter):
         self.model = model
         self.name = f"anthropic/{model}"
         self._system = build_system_prompt(load_examples(examples_dir))
+        self.style_hint = ""    # F65: the job's style guidance, if any
 
     def analyze_chunk(self, chunk: Chunk, source_duration: float) -> list[dict]:
         lo, hi = moment_target(chunk.end - chunk.start)
@@ -476,7 +477,9 @@ class AnthropicHighlighter(Highlighter):
                     f"(covers {chunk.start:.0f}s-{chunk.end:.0f}s of a "
                     f"{source_duration:.0f}s video). Target: about "
                     f"{lo}-{hi} moments in this chunk, each at most "
-                    f"{MAX_CLIP_SEC:.0f} seconds long:\n\n{chunk.render()}"
+                    f"{MAX_CLIP_SEC:.0f} seconds long:\n\n"
+                    + (f"{self.style_hint}\n\n" if self.style_hint else "")
+                    + chunk.render()
                 ),
             }],
             **extra,

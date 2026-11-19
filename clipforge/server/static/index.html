@@ -303,6 +303,46 @@
     .ed-main { grid-template-columns:1fr; grid-template-rows:minmax(200px,1fr) auto; }
     .ed-inspector { max-height:30vh; }
   }
+  /* ---------- style library and the video-type question, F65 ---------- */
+  #styles { position:fixed; inset:0; z-index:40; background:var(--bg); display:flex; flex-direction:column; padding:12px 16px; gap:12px; }
+  #styles[hidden], #typeprompt[hidden] { display:none !important; }
+  #stylesbtn { border-radius:999px; background:none; border-color:transparent; color:var(--text); opacity:.8; margin-left:auto; }
+  #stylesbtn:hover { opacity:1; background:var(--panel2); }
+  #stylesbtn + #helpbtn { margin-left:0; }
+  .st-main { flex:1; min-height:0; display:grid; grid-template-columns:220px minmax(0,1fr); gap:14px; }
+  .st-nav { display:flex; flex-direction:column; gap:6px; overflow-y:auto; }
+  .st-nav button { display:flex; justify-content:space-between; border-radius:12px; font-weight:500; text-align:left; }
+  .st-nav button.on { background:var(--btn); color:var(--btn-ink); border-color:transparent; }
+  .st-count { font-family:var(--mono); opacity:.7; }
+  .st-body { overflow-y:auto; display:flex; flex-direction:column; gap:12px; padding-bottom:24px; }
+  .st-body h2 { font-size:26px; letter-spacing:-0.03em; }
+  .st-sub, .st-hint, .st-empty, .st-meta { color:var(--dim); font-size:12.5px; }
+  .st-sec { background:var(--tile); border:1px solid var(--line); border-radius:18px; padding:14px 16px; display:flex; flex-direction:column; gap:10px; }
+  .st-sec h3 { font-size:13.5px; }
+  .st-guide { white-space:pre-wrap; font-family:var(--font); font-size:13.5px; line-height:1.55; }
+  .st-table { border-collapse:collapse; font-size:12.5px; width:100%; max-width:620px; }
+  .st-table th, .st-table td { text-align:left; padding:5px 10px 5px 0; border-bottom:1px solid var(--line); }
+  .st-table td:nth-child(n+2) { font-family:var(--mono); font-variant-numeric:tabular-nums; }
+  .st-table th { color:var(--dim); font-weight:500; }
+  .st-form { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .st-form input[type=text] { background:var(--panel2); border:1px solid var(--line); border-radius:10px; color:var(--text); padding:7px 10px; font-size:13px; width:170px; }
+  .st-form input[type=file] { font-size:12.5px; color:var(--dim); }
+  #styles button.primary { background:var(--btn); color:var(--btn-ink); border-color:transparent; }
+  .st-status { font-family:var(--mono); font-size:12px; }
+  .st-ref { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 0; border-top:1px solid var(--line); }
+  .st-ref:first-of-type { border-top:0; }
+  .st-ref > div { display:flex; flex-direction:column; gap:2px; min-width:0; }
+  #typeprompt { position:fixed; inset:0; z-index:45; background:rgba(0,0,0,.45); display:grid; place-items:center; padding:16px;
+    -webkit-backdrop-filter:blur(6px); backdrop-filter:blur(6px); }
+  .tp-card { width:min(640px,100%); background:var(--bg); border:1px solid var(--line); border-radius:22px; padding:20px; display:flex; flex-direction:column; gap:12px; box-shadow:var(--depth); }
+  .tp-card h2 { font-size:20px; letter-spacing:-0.02em; }
+  .tp-sub { color:var(--dim); font-size:13px; }
+  .tp-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:8px; }
+  .typebtn { display:flex; flex-direction:column; align-items:flex-start; gap:2px; border-radius:14px; padding:10px 12px; min-height:56px; text-align:left; }
+  .typebtn span { font-size:11.5px; color:var(--dim); font-weight:500; }
+  .typebtn:hover span, .typebtn:focus-visible span { color:var(--text); }
+  .tp-foot { display:flex; gap:8px; justify-content:flex-end; }
+  @media (max-width:760px) { .st-main { grid-template-columns:1fr; } .st-nav { flex-direction:row; overflow-x:auto; } }
   /* phone: the job list sits above the clip detail instead of beside it */
   @media (max-width:700px) {
     header { flex-wrap:wrap; height:auto; padding:10px 16px; gap:8px 12px; }
@@ -327,6 +367,7 @@
   <h1>CLIPFORGE</h1>
   <span id="jobcount"></span>
   <span class="metrics" id="globalmetrics"></span>
+  <button type="button" id="stylesbtn" title="reference videos per video type">styles</button>
   <button type="button" id="helpbtn" aria-expanded="false" aria-controls="help">? shortcuts</button>
 </header>
 <main>
@@ -343,6 +384,8 @@
 </main>
 <div id="help" role="dialog" aria-label="Keyboard shortcuts" hidden></div>
 <div id="editor" role="dialog" aria-label="Clip editor" hidden></div>
+<div id="styles" role="dialog" aria-label="Style library" hidden></div>
+<div id="typeprompt" role="dialog" aria-label="Video type" hidden></div>
 <div id="toasts" aria-live="polite"></div>
 <script>
 "use strict";
@@ -364,7 +407,8 @@ function h(tag, attrs, ...kids) {
     else if (k === "text") e.textContent = v;
     else e.setAttribute(k, v);
   }
-  e.append(...kids);
+  // null / false children are "nothing here" (optional sections), not text
+  e.append(...kids.filter(k => k !== null && k !== undefined && k !== false));
   return e;
 }
 
@@ -428,7 +472,7 @@ function clearUploadMessages() { $("#uploadmsg").replaceChildren(); }
 
 // POST one file with XMLHttpRequest, because fetch() cannot report upload
 // progress. onPct gets a whole percentage while the bytes go out.
-function postFile(file, onPct) {
+function postFile(file, category, onPct) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/jobs");
@@ -452,22 +496,34 @@ function postFile(file, onPct) {
     };
     const fd = new FormData();
     fd.append("file", file);
+    if (category) fd.append("category", category);
     xhr.send(fd);
   });
 }
 
 // Accept files from the picker or a drop: reject non-videos on the spot (no
 // request), queue the rest. Uploads then run strictly one after another.
-function addFiles(files) {
+async function addFiles(files) {
   const list = [...files];
   if (!list.length) return;
   if (!uploading) { clearUploadMessages(); uploadTotal = uploadDone = 0; }
+  const videos = [];
   for (const f of list) {
     if (!isVideoName(f.name)) {
       uploadMessage(`${f.name}: not a video file (accepted: ${ACCEPTED_EXT.join(" ")})`);
       continue;
     }
-    uploadQueue.push(f);
+    videos.push(f);
+  }
+  if (!videos.length) return;
+  // F65: once the style library exists, ask which kind of video this is
+  let category = null;
+  if (STY.started && STY.cats.length && !STY.prompt) {
+    category = await askVideoType(videos);
+    if (category === undefined) { toast("upload cancelled", "info"); return; }
+  }
+  for (const f of videos) {
+    uploadQueue.push({f, category});
     uploadTotal++;
   }
   if (!uploading && uploadQueue.length) pumpUploads();
@@ -476,11 +532,11 @@ function addFiles(files) {
 async function pumpUploads() {
   uploading = true;
   while (uploadQueue.length) {
-    const f = uploadQueue.shift();
+    const {f, category} = uploadQueue.shift();
     const tag = `${f.name}${uploadTotal > 1 ? ` (${uploadDone + 1}/${uploadTotal})` : ""}`;
     setUploadLabel(`uploading ${tag} · 0%`, true, 0);
     try {
-      const {job_id} = await postFile(f, pct => {
+      const {job_id} = await postFile(f, category, pct => {
         setUploadLabel(pct < 100 ? `uploading ${tag} · ${pct}%` : `uploaded ${tag} · 100% · ingesting…`, true, pct);
       });
       uploadDone++;
@@ -1155,7 +1211,7 @@ $("#helpbtn").addEventListener("click", () => toggleHelp());
 $("#helpclose").addEventListener("click", () => toggleHelp(false));
 
 document.addEventListener("keydown", e => {
-  if (ED.open) return;                 // the editor has its own keys
+  if (ED.open || STY.open || STY.prompt) return;   // dialogs have their own keys
   if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   const s = KEYMAP.get(key);
@@ -1657,6 +1713,173 @@ document.addEventListener("keydown", e => {
   e.preventDefault();
   s.run(e);
 });
+
+// ---------- style library (F65) ----------
+const STYLE_FEATURES = {      // measured feature -> [label, unit, decimals]
+  duration_sec: ["length", "s", 0], cuts_per_min: ["cuts per minute", "", 1],
+  first_speech_sec: ["first words at", "s", 1], words_per_sec: ["words per second", "", 1],
+  speech_ratio: ["talking time", "%", 0], loudness_lufs: ["loudness", "LUFS", 0],
+  face_y: ["face height (0 top, 1 bottom)", "", 2],
+};
+// Reference shorts per video type are measured on the server (the video is
+// not kept); each type's profile becomes guidance for new edits. Once the
+// library exists, every upload asks which type the video is.
+const STY = {started: false, cats: [], open: false, sel: null, timer: null, prompt: null};
+
+async function styLoad() {
+  try {
+    const r = await api("/api/styles");
+    STY.started = r.started;
+    STY.cats = r.categories;
+  } catch (_) { /* keep the last list; uploads then skip the question */ }
+}
+
+// ----- "what kind of video is this?" on upload
+function askVideoType(files) {
+  return new Promise(resolve => {
+    const pick = cat => { $("#typeprompt").hidden = true; STY.prompt = null; resolve(cat); };
+    const names = files.length === 1 ? files[0].name : `${files.length} videos`;
+    const btns = STY.cats.map(c => h("button", {type: "button", class: "typebtn", "data-type": c.id},
+      h("b", {text: c.label}),
+      h("span", {text: c.refs ? `${c.refs} reference${c.refs === 1 ? "" : "s"}` : "no references yet"})));
+    const none = h("button", {type: "button", "data-type": "", text: "no type"});
+    const cancel = h("button", {type: "button", "data-type": "-cancel", text: "cancel upload"});
+    const box = $("#typeprompt");
+    box.replaceChildren(h("div", {class: "tp-card"},
+      h("h2", {text: "What kind of video is this?"}),
+      h("p", {class: "tp-sub", text: `${names}: ClipForge edits it toward the style of that type's best references.`}),
+      h("div", {class: "tp-grid"}, ...btns),
+      h("div", {class: "tp-foot"}, none, cancel)));
+    box.hidden = false;
+    STY.prompt = {pick};
+    box.onclick = e => {
+      const b = e.target.closest("button[data-type]");
+      if (!b) return;
+      const t = b.dataset.type;
+      pick(t === "-cancel" ? undefined : t || null);
+    };
+    const first = box.querySelector(".typebtn");
+    if (first) first.focus();
+  });
+}
+
+// ----- the library panel
+async function styOpen(cat) {
+  await styLoad();
+  STY.open = true;
+  STY.sel = cat || STY.sel || (STY.cats[0] && STY.cats[0].id);
+  $("#styles").hidden = false;
+  document.body.classList.add("editing");
+  styRender();
+}
+function styClose() {
+  STY.open = false;
+  clearTimeout(STY.timer);
+  $("#styles").hidden = true;
+  document.body.classList.remove("editing");
+}
+
+async function styRender() {
+  if (!STY.open) return;
+  clearTimeout(STY.timer);
+  let d = null;
+  try { d = await api(`/api/styles/${encodeURIComponent(STY.sel)}`); }
+  catch (err) { toast("style library: " + errText(err), "err"); }
+  const nav = h("nav", {class: "st-nav"}, ...STY.cats.map(c =>
+    h("button", {type: "button", "data-cat": c.id, class: c.id === STY.sel ? "on" : ""},
+      h("span", {text: c.label}), h("span", {class: "st-count", text: String(c.refs)}))));
+  const body = h("div", {class: "st-body"});
+  if (d) {
+    const f = (d.profile && d.profile.features) || {};
+    const rows = Object.entries(STYLE_FEATURES).filter(([k]) => f[k]).map(([k, [label, unit, dp]]) => {
+      const v = f[k], fmt = x => x.toFixed(dp) + (unit ? " " + unit : "");
+      return h("tr", {}, h("td", {text: label}), h("td", {text: fmt(v.median)}),
+               h("td", {text: v.low === v.high ? "" : `${fmt(v.low)} – ${fmt(v.high)}`}));
+    });
+    const file = h("input", {type: "file", accept: ACCEPTED_EXT.join(","), "data-stf": "file", "aria-label": "reference video"});
+    const views = h("input", {type: "text", inputmode: "numeric", placeholder: "views (optional)", "data-stf": "views"});
+    const likes = h("input", {type: "text", inputmode: "numeric", placeholder: "likes (optional)", "data-stf": "likes"});
+    const title = h("input", {type: "text", maxlength: "80", placeholder: "title or note (optional)", "data-stf": "title"});
+    const status = [];
+    if (d.analyzing) status.push(`analyzing ${d.analyzing} reference${d.analyzing === 1 ? "" : "s"}…`);
+    if (d.failed) status.push(`${d.failed} could not be analyzed (use a finished short under 10 minutes)`);
+    const refs = d.references.map(r => {
+      const x = r.features || {};
+      const bits = [r.views != null ? `${Number(r.views).toLocaleString()} views` : "views unknown",
+                    x.duration_sec != null ? `${Math.round(x.duration_sec)} s` : null,
+                    x.cuts_per_min != null ? `${x.cuts_per_min} cuts/min` : null,
+                    x.words_per_sec != null ? `${x.words_per_sec} words/s` : null,
+                    x.first_speech_sec != null ? `talks at ${x.first_speech_sec} s` : null].filter(Boolean);
+      return h("div", {class: "st-ref"},
+        h("div", {}, h("b", {text: r.title || "untitled reference"}), h("span", {class: "st-meta", text: bits.join(" · ")})),
+        h("button", {type: "button", "data-delref": r.id, text: "remove", title: "remove this reference"}));
+    });
+    body.append(
+      h("h2", {text: d.label}),
+      h("p", {class: "st-sub", text: d.recipe ? `Uses the "${d.recipe}" recipe for clip length, captions and sound.` :
+        "Uses the default recipe."}),
+      h("section", {class: "st-sec"}, h("h3", {text: "Style guide (what new edits aim for)"}),
+        d.text ? h("pre", {class: "st-guide", text: d.text}) :
+          h("p", {class: "st-empty", text: "No references yet. Add 3–10 of the best-performing shorts in this style; " +
+            "the more views you enter, the more a video counts."}),
+        rows.length ? h("table", {class: "st-table"},
+          h("thead", {}, h("tr", {}, h("th", {text: "measured"}), h("th", {text: "typical"}), h("th", {text: "middle half"}))),
+          h("tbody", {}, ...rows)) : null),
+      h("section", {class: "st-sec"}, h("h3", {text: "Add a reference"}),
+        h("p", {class: "st-hint", text: "A finished short you have saved (any game or streamer). It is measured, then deleted: only the numbers stay."}),
+        h("div", {class: "st-form"}, file, views, likes, title,
+          h("button", {type: "button", class: "primary", "data-stadd": "1", text: "analyze & add"})),
+        status.length ? h("p", {class: "st-status", text: status.join(" · ")}) : null),
+      h("section", {class: "st-sec"}, h("h3", {text: `References (${d.references.length})`}),
+        ...(refs.length ? refs : [h("p", {class: "st-empty", text: "None yet."})])));
+    if (d.analyzing) STY.timer = setTimeout(async () => { await styLoad(); styRender(); }, 2500);
+  }
+  $("#styles").replaceChildren(
+    h("div", {class: "ed-head"}, h("h2", {class: "ed-title", text: "Style library"}), h("span", {class: "ed-spacer"}),
+      h("button", {type: "button", "data-stclose": "1", text: "close"})),
+    h("div", {class: "st-main"}, nav, body));
+}
+
+async function styAdd() {
+  const box = $("#styles");
+  const file = box.querySelector("[data-stf=file]").files[0];
+  if (!file) { toast("choose a reference video first", "info"); return; }
+  if (!isVideoName(file.name)) { toast(`${file.name}: not a video file`, "err"); return; }
+  const fd = new FormData();
+  fd.append("file", file);
+  for (const k of ["views", "likes", "title"]) fd.append(k, box.querySelector(`[data-stf=${k}]`).value);
+  const cat = STY.sel;
+  toast(`uploading ${file.name} for analysis…`, "info");
+  try {
+    await api(`/api/styles/${encodeURIComponent(cat)}/refs`, {method: "POST", body: fd});
+  } catch (err) { toast("could not add the reference: " + errText(err), "err"); return; }
+  await styLoad();
+  styRender();
+}
+
+$("#styles").addEventListener("click", async e => {
+  const t = e.target;
+  if (t.closest("[data-stclose]")) { styClose(); return; }
+  const c = t.closest("button[data-cat]");
+  if (c) { STY.sel = c.dataset.cat; styRender(); return; }
+  if (t.closest("[data-stadd]")) { styAdd(); return; }
+  const del = t.closest("button[data-delref]");
+  if (del) {
+    del.disabled = true;
+    try {
+      await api(`/api/styles/${encodeURIComponent(STY.sel)}/refs/${encodeURIComponent(del.dataset.delref)}`, {method: "DELETE"});
+    } catch (err) { toast("could not remove: " + errText(err), "err"); }
+    await styLoad();
+    styRender();
+  }
+});
+$("#stylesbtn").addEventListener("click", () => { styOpen(); });
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape" || e.defaultPrevented) return;
+  if (STY.prompt) { e.preventDefault(); STY.prompt.pick(undefined); }
+  else if (STY.open) { e.preventDefault(); styClose(); }
+});
+styLoad();
 
 setUploadLabel(UPLOAD_LABEL, false);
 refresh();

@@ -1423,6 +1423,31 @@
       ],
       "passes": false,
       "notes": "Built 2026-11-19 on request ('make adjustments by hand similar to Premiere Pro'). Extras (punch-in, context overlay, end card, added sound) are not re-applied to edited clips yet; music track, B-roll, keyframes and OTIO export are later slices (F38/F53)."
+    },
+    {
+      "id": "F65",
+      "title": "Style library: reference shorts per video type (IRL, gaming, podcast…) are measured into a views-weighted style profile; uploads ask the video type and edits use that type's recipe and style guidance",
+      "priority": 51,
+      "area": [
+        "clipforge/doctor.py",
+        "clipforge/capture/__init__.py",
+        "clipforge/cli.py",
+        "tests/test_doctor.py"
+      ],
+      "depends_on": [
+        "F31"
+      ],
+      "acceptance": [
+        "workspace/styles/<type>/refs/*.json hold measured numbers only (length, cuts/min, first speech, words/s, talking share, loudness, face height); the uploaded reference video is deleted after analysis",
+        "profile.json = view-weighted (log10) quartiles per feature; style.md = the profile as plain guidance",
+        "built-in types map to existing recipes; a hand-made folder adds a type; junk refs/profiles are skipped, never a failed job",
+        "upload asks 'What kind of video is this?' once the library exists (no type / cancel possible); the job records style.json",
+        "recipe precedence: CLIPFORGE_RECIPE > campaign recipe > the type's recipe > none; the type's guidance is added to the highlight request",
+        "Style library panel: per-type guide and measured table, add reference (views, likes, title), remove reference; analysis failures counted with a fixed sentence",
+        "no change for uploads without a type"
+      ],
+      "passes": false,
+      "notes": "Built 2026-11-19. Not measured yet: burned-in caption style (needs OCR), zooms/punch-ins, music. Next: render settings from the profile (caption position, punch-in rate) and auto-adding Diego's own top performers from platform stats (C-section)."
     }
   ]
 }

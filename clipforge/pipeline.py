@@ -151,6 +151,16 @@ def _recipe_failed(job_dir: Path, m: Manifest, exc: RecipeError) -> None:
     _stage_failed(job_dir, m, RECIPE_FAILED)
 
 
+def _has_recipe_record(job_dir: Path) -> bool:
+    """A job keeps the recipe it first ran with (F31); a style recipe only
+    fills in for a job that has none yet."""
+    from clipforge.recipes import read_record
+    try:
+        return read_record(job_dir) is not None
+    except Exception:  # noqa: BLE001 - unreadable record: let F31 decide
+        return True
+
+
 def run_pipeline(job_dir: Path, cfg: PipelineConfig,
                  progress: ProgressFn = print) -> Manifest:
     """Run every remaining stage on an already-ingested job."""
@@ -171,6 +181,14 @@ def run_pipeline(job_dir: Path, cfg: PipelineConfig,
         raise
     if campaign is not None and campaign.recipe and not cfg.recipe:
         cfg.recipe = campaign.recipe
+    # F65: the video type picked at upload (style library)
+    from clipforge.styles import job_style
+    style = job_style(job_dir.parent, job_dir)
+    if style is not None:
+        progress(f"style: {style.label} ({style.refs} reference"
+                 f"{'s' if style.refs != 1 else ''})")
+        if style.recipe and not cfg.recipe and not _has_recipe_record(job_dir):
+            cfg.recipe = style.recipe
     try:
         recipe = _job_recipe(job_dir, m, cfg, progress)
     except RecipeError as exc:
@@ -196,6 +214,8 @@ def run_pipeline(job_dir: Path, cfg: PipelineConfig,
         hl = get_highlighter(
             cfg.highlight_engine,
             examples_dir=Path(cfg.examples_dir) if cfg.examples_dir else None)
+        if style is not None and style.text:
+            hl.style_hint = style.text
         m = highlight_job(job_dir, hl, min_score=min_score,
                           max_candidates=max_candidates)
 
