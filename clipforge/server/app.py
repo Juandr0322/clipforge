@@ -37,6 +37,7 @@ from clipforge.quality.report import load_report
 from clipforge.campaigns import job_campaign_id, read_job_campaign
 from clipforge.capture import read_segment_record
 from clipforge import edit as hand_edit
+from clipforge.common.errors import page_error
 from clipforge.review.store import (
     Review, export_examples, job_metrics, load_reviews, upsert_review,
     workspace_metrics,
@@ -216,6 +217,13 @@ def create_app(workspace: Path, config: PipelineConfig | None = None,
             return None
         return page_summary(getattr(report, "gate", None)) if report else None
 
+    def public_error(m: Manifest) -> str | None:
+        """The failure sentence the page shows. Stages save the raw
+        exception text in the manifest (kept there and in the server log
+        for debugging); only fixed sentences reach the page."""
+        return page_error(m.error, m.failed_stage, m.job_id) \
+            if m.is_failed else None
+
     def edit_state(d: Path, jid: str, cid: int) -> str | None:
         """rendering | failed (this server run) | edited | None (F64)."""
         st = editing.get((jid, cid))
@@ -256,7 +264,7 @@ def create_app(workspace: Path, config: PipelineConfig | None = None,
                 "job_id": m.job_id,
                 "stage": m.stage.value,
                 "failed": m.is_failed,
-                "error": m.error,
+                "error": public_error(m),
                 "progress": progress.get(m.job_id, ""),
                 "running": m.job_id in running,
                 "editing": any(k[0] == m.job_id and v == "rendering"
@@ -275,7 +283,7 @@ def create_app(workspace: Path, config: PipelineConfig | None = None,
         m = Manifest.load(d)
         detail = {
             "job_id": m.job_id, "stage": m.stage.value,
-            "failed": m.is_failed, "error": m.error,
+            "failed": m.is_failed, "error": public_error(m),
             "progress": progress.get(jid, ""),
             "running": jid in running,
             "source": m.source.model_dump() if m.source else None,
