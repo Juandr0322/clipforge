@@ -1260,10 +1260,10 @@
       "acceptance": [
         "campaigns.json in the workspace: id, platform, channels, brief_url, rate_per_1k, cap_per_clip, min_payout, budget_left, post_platforms, disclosure_text, music_rule, min_sec, max_sec, expires, recipe; validated like other hand-edited files (file + field in every error, utf-8-sig, no NaN/bools) (tests)",
         "`clipforge campaigns list|check` print the campaigns and every problem (tests)",
-        "A job records its campaign id; the campaign's disclosure text is shown in the context overlay (test)"
+        "A job records its campaign (campaign.json snapshot, first run wins); the campaign's disclosure text is drawn top-left on every clip, captions on or off, and listed in the report's value_adds; music_rule no_added_music turns off the F48 music bed; the campaign recipe is the job's default recipe (tests)"
       ],
-      "passes": false,
-      "notes": "Master plan launch week (E2). Planner refines against the code before building."
+      "passes": true,
+      "notes": "Built 2026-11-17 (stacked on F56). `clipforge pipeline <job> --campaign ID` or CLIPFORGE_CAMPAIGN. The disclosure is drawn through the captions ASS, not the overlay, so plain and face-crop fallback renders keep it. Unknown campaign or unreadable file fails the job with a fixed sentence. check_capture() is the allowlist F58 will call. min_sec/max_sec are stored for the F59 gate. 2026-11-17: a campaign with no music_rule now means no added music (campaign clips are commercial use)."
     },
     {
       "id": "F58",
@@ -1279,13 +1279,13 @@
         "F57"
       ],
       "acceptance": [
-        "`clipforge record <channel> --campaign <id> --segment 5m` records the live stream as a stream copy; each finished segment becomes a normal job through the existing ingest while recording continues; segments overlap by 20 s; a dropped recording restarts and the gap is logged (tests with a mock Fetcher)",
+        "`clipforge record <channel> --campaign <id> --segment 5m` records the live stream as a stream copy into 10 s pieces; every --segment of finished pieces (plus --overlap, default 20 s, of the previous one) becomes a normal job through the existing ingest while recording continues, and a background worker runs the pipeline on it; a dropped recorder restarts (up to --max-restarts) and the gap is logged in capture.json once recording resumes (tests with the mock Fetcher)",
         "`clipforge fetch <url> --campaign <id> [--from --to | --last 30m]` pulls a VOD range (mock in tests)",
         "Refused with a fixed sentence recorded before raising: channel not in the campaign, expired campaign, budget_left 0 (tests)",
         "streamlink and yt-dlp run only as subprocesses behind the Fetcher engine and are never called in tests; no cookies, tokens or ad-skipping options are passed (test on the built command line)"
       ],
-      "passes": false,
-      "notes": "Master plan launch week (E3). ToS: public stream capture is a tolerated grey area; keep it to allowlisted campaign channels."
+      "passes": true,
+      "notes": "Built 2026-11-17. streamlink | ffmpeg segment muxer for live, yt-dlp for VODs; both behind RealFetcher, mocked in tests (CLIPFORGE_FETCHER=mock). fetch checks the video's owner with yt-dlp before downloading. Ad breaks: streamlink 8.x drops the segments Twitch marks as ads, so recordings jump over ad breaks (checked in the 8.6.3 plugin source); no ad blocking, cookies or tokens. --last 30m was dropped: use --from/--to. Overlap is whole pieces, so it is 20 to 30 s. Not run against a real stream from the sandbox: Diego's rehearsal Wed Nov 18 is the first real test. streamlink and yt-dlp added to requirements.txt. Kick: streamlink 8.6.3 ships an official kick plugin; untested against Kick's Cloudflare."
     },
     {
       "id": "F59",
@@ -1306,8 +1306,148 @@
         "CLIPFORGE_GATE=off|shadow|enforce, default shadow; shadow changes no output except gate_log.csv and a gate report section (same-as-main test); enforce removes the render but keeps the report and candidate",
         "Every check result is one gate_log.csv row written under the job lock; `clipforge gate report` prints counts per check and per strike total (tests)"
       ],
+      "passes": true,
+      "notes": "Built 2026-11-17. Runs after hook scores in the pipeline, best effort (never fails a job). Defaults: max_strikes 2; thresholds speech_first_3s 1 word, words_per_sec 1.2 (gaming 0.6), loudness_peak 6 dB, hook_score 50 (all untuned). Duplicate check covers the job and earlier jobs of the same recording: each recorded job carries capture_segment.json (session, index, offset in the recording), so a moment the 20 s overlap put into two jobs is removed from the later one. gate_log.csv lives in the workspace, written under a workspace-level lock. In enforce mode the review page will 404 on a removed clip's video: leave shadow on until C3 adds the review-page badge."
+    },
+    {
+      "id": "F60",
+      "title": "Fast ingest: copy a source already in the working format instead of re-encoding it; lighter proxy (first slice of C1)",
+      "priority": 50,
+      "area": [
+        "clipforge/ingest/ingest.py",
+        "tests/test_fast_ingest.py",
+        ".env.example"
+      ],
+      "depends_on": [],
+      "acceptance": [
+        "A source that is H.264 yuv420p, at most 1080p, even-sized, at a standard frame rate, with AAC 48 kHz stereo audio is copied (stream copy) into normalized.mp4; anything else is re-encoded with main's exact command (test against git show origin/main)",
+        "The copy is checked (duration within 1% or 0.5 s, same size and frame rate) and falls back to re-encoding, leaving no temp file (test)",
+        "CLIPFORGE_INGEST=reencode forces re-encoding; empty or junk counts as unset (test)",
+        "The 480p proxy is capped at 30 fps with a keyframe every second; lower rates are kept (tests)"
+      ],
+      "passes": true,
+      "notes": "Built 2026-11-17 ahead of launch night. Measured on a 2-core sandbox with a 120 s 1080p60 Twitch-shaped segment: ingest 90.3 s -> 15.9 s. Reframe samples the proxy by time at 5 fps, so the 30 fps cap does not change crop paths. NVENC, prompt caching and the rest of C1 are still to do."
+    },
+    {
+      "id": "F61",
+      "title": "`clipforge doctor`: pre-flight check before a recording night; tools found next to the running Python",
+      "priority": 51,
+      "area": [
+        "clipforge/doctor.py",
+        "clipforge/capture/__init__.py",
+        "clipforge/cli.py",
+        "tests/test_doctor.py"
+      ],
+      "depends_on": [
+        "F57",
+        "F58"
+      ],
+      "acceptance": [
+        "doctor prints OK/WARN/FAIL with a fix for: workspace writable, free disk, ffmpeg, streamlink (>= 8.6, twitch and kick plugins), yt-dlp, highlight engine (mock fails, not Sonnet 5.5 warns), API key set (never printed), gate mode, campaigns.json, the campaign, the channel, the creator layout; exit 1 on any FAIL (tests)",
+        "streamlink and yt-dlp are found on PATH or next to sys.executable, so `.venv/bin/python -m clipforge.cli record` works without activating the venv (test)"
+      ],
+      "passes": true,
+      "notes": "Built 2026-11-19 on launch night. The doctor found the bug it was written for: RealFetcher used shutil.which only, so record/fetch failed with 'streamlink is not installed' whenever the venv was not activated."
+    },
+    {
+      "id": "F62",
+      "title": "Review page shows the quality gate: each clip's decision and failed checks, a per-job count, and which recording segment and campaign a job is",
+      "priority": 51,
+      "area": [
+        "clipforge/doctor.py",
+        "clipforge/capture/__init__.py",
+        "clipforge/cli.py",
+        "tests/test_doctor.py"
+      ],
+      "depends_on": [
+        "F59",
+        "F58",
+        "F57"
+      ],
+      "acceptance": [
+        "GET /api/jobs/{id} gives each clip a gate summary (decision, mode, strikes, failed checks as fixed labels) or null; a missing or damaged report never fails the route",
+        "a clip removed in enforce mode has video_ready false",
+        "GET /api/jobs and job detail give segment {session, index} and campaign id, or null",
+        "each card shows a gate line; clips the gate would drop are outlined dashed; the metrics line counts drops; filter counts are unchanged",
+        "junk report sections (wrong types, lists as names) give null or skip the bad check, fuzz-tested"
+      ],
       "passes": false,
-      "notes": "Master plan launch week (E4). Diego 2026-11-16: delete only when several checks fail, not on the first failure. Keep shadow mode through launch weekend, tune on Nov 23."
+      "notes": "Built on launch night so shadow-mode gate decisions can be judged while reviewing (tuning Mon Nov 23). Browser tests still to run on Diego's PC."
+    },
+    {
+      "id": "F63",
+      "title": "Optional NVENC encoder for clip renders (CLIPFORGE_ENCODER=x264|nvenc|auto), falling back to x264 so it never fails a render",
+      "priority": 51,
+      "area": [
+        "clipforge/doctor.py",
+        "clipforge/capture/__init__.py",
+        "clipforge/cli.py",
+        "tests/test_doctor.py"
+      ],
+      "depends_on": [
+        "F60"
+      ],
+      "acceptance": [
+        "default (unset or junk setting) renders with exactly main's x264 arguments and never probes the GPU",
+        "nvenc/auto use h264_nvenc when a one-time cached test encode works; otherwise x264",
+        "a failed NVENC render is redone with x264 and NVENC is off for the rest of the process, logged once",
+        "`clipforge doctor` reports the encoder and whether NVENC works",
+        "on Diego's RTX 4070: a real job renders with CLIPFORGE_ENCODER=nvenc, verify_render passes, and render time drops (to measure)"
+      ],
+      "passes": false,
+      "notes": "Speed step after launch week (SPEC Group E). Real NVENC untested in the Linux sandbox (no GPU): needs the run on Diego's PC."
+    },
+    {
+      "id": "F64",
+      "title": "Hand editor v0 (first slice of F49 + F53): Premiere-style editor for an approved clip, renders/clip_NNN.edit.json, re-render one clip",
+      "priority": 51,
+      "area": [
+        "clipforge/doctor.py",
+        "clipforge/capture/__init__.py",
+        "clipforge/cli.py",
+        "tests/test_doctor.py"
+      ],
+      "depends_on": [
+        "F56",
+        "F57",
+        "F63"
+      ],
+      "acceptance": [
+        "an approved, rendered clip shows an edit button; it opens a full-screen editor: source monitor with caption preview, inspector, transport, timeline with ruler, V1 pieces, A1 waveform, T1 captions",
+        "split at playhead (S), delete piece (Del), add piece in a gap (N), drag piece edges (snap to playhead), numeric in/out, caption text edit, captions on/off, undo (Ctrl+Z), Esc keeps an unsaved draft",
+        "play skips the gaps between kept pieces",
+        "POST edit: strict parser with fixed 400 sentences (fuzz-tested); renders one piece per range with the job's crop/layout/disclosure, joins them, verifies duration, swaps the file; the first edit keeps clip_NNN.auto.mp4",
+        "a failed render keeps the previous video and shows 'edit failed'; no path or job id reaches the page",
+        "reset brings back the automatic cut; the card loads the new file (video_v) and the page polls while an edit renders",
+        "browser tests still to add (bundled Chromium cannot play the H.264 source)"
+      ],
+      "passes": false,
+      "notes": "Built 2026-11-19 on request ('make adjustments by hand similar to Premiere Pro'). Extras (punch-in, context overlay, end card, added sound) are not re-applied to edited clips yet; music track, B-roll, keyframes and OTIO export are later slices (F38/F53)."
+    },
+    {
+      "id": "F65",
+      "title": "Style library: reference shorts per video type (IRL, gaming, podcast…) are measured into a views-weighted style profile; uploads ask the video type and edits use that type's recipe and style guidance",
+      "priority": 51,
+      "area": [
+        "clipforge/doctor.py",
+        "clipforge/capture/__init__.py",
+        "clipforge/cli.py",
+        "tests/test_doctor.py"
+      ],
+      "depends_on": [
+        "F31"
+      ],
+      "acceptance": [
+        "workspace/styles/<type>/refs/*.json hold measured numbers only (length, cuts/min, first speech, words/s, talking share, loudness, face height); the uploaded reference video is deleted after analysis",
+        "profile.json = view-weighted (log10) quartiles per feature; style.md = the profile as plain guidance",
+        "built-in types map to existing recipes; a hand-made folder adds a type; junk refs/profiles are skipped, never a failed job",
+        "upload asks 'What kind of video is this?' once the library exists (no type / cancel possible); the job records style.json",
+        "recipe precedence: CLIPFORGE_RECIPE > campaign recipe > the type's recipe > none; the type's guidance is added to the highlight request",
+        "Style library panel: per-type guide and measured table, add reference (views, likes, title), remove reference; analysis failures counted with a fixed sentence",
+        "no change for uploads without a type"
+      ],
+      "passes": false,
+      "notes": "Built 2026-11-19. Not measured yet: burned-in caption style (needs OCR), zooms/punch-ins, music. Next: render settings from the profile (caption position, punch-in rate) and auto-adding Diego's own top performers from platform stats (C-section)."
     }
   ]
 }

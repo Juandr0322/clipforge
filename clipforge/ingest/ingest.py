@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -81,6 +82,7 @@ class ProbeResult:
     audio_codec: Optional[str]
     audio_sample_rate: Optional[int]
     audio_channels: Optional[int]
+    pix_fmt: Optional[str] = None
 
 
 def parse_probe(raw: dict) -> ProbeResult:
@@ -111,6 +113,7 @@ def parse_probe(raw: dict) -> ProbeResult:
         audio_codec=a.get("codec_name") if a else None,
         audio_sample_rate=int(a["sample_rate"]) if a and a.get("sample_rate") else None,
         audio_channels=int(a["channels"]) if a and a.get("channels") else None,
+        pix_fmt=v.get("pix_fmt"),
     )
 
 
@@ -149,13 +152,79 @@ def _even(n: int) -> int:
     return n - (n % 2)
 
 
+# F60: frame rates a source may keep when it is copied instead of re-encoded
+REMUX_FPS = (24.0, 25.0, 30.0, 50.0, 60.0, 24000 / 1001, 30000 / 1001,
+             60000 / 1001)
+
+
+def ingest_mode() -> str:
+    """CLIPFORGE_INGEST: auto (copy when the source already fits, the
+    default) or reencode. Empty, whitespace or junk counts as unset."""
+    raw = (os.environ.get("CLIPFORGE_INGEST") or "").strip().lower()
+    return raw if raw in ("auto", "reencode") else "auto"
+
+
+def remux_reason(pr: ProbeResult) -> str | None:
+    """None when the source already is the working format, so normalize can
+    copy it; otherwise the first reason it has to be re-encoded."""
+    if pr.video_codec != "h264":
+        return f"video is {pr.video_codec}, not H.264"
+    if pr.pix_fmt != "yuv420p":
+        return f"pixel format is {pr.pix_fmt}, not yuv420p"
+    if pr.height > TARGET_MAX_HEIGHT:
+        return f"taller than {TARGET_MAX_HEIGHT}p"
+    if pr.width % 2 or pr.height % 2:
+        return "odd frame size"
+    if not any(abs(pr.fps - f) < 0.01 for f in REMUX_FPS):
+        return f"frame rate {pr.fps:.3f} is not a standard rate"
+    if pr.audio_codec != "aac" or pr.audio_sample_rate != 48000 \
+            or pr.audio_channels != 2:
+        return "audio is not AAC 48 kHz stereo"
+    return None
+
+
+def _remux(src: Path, dst: Path, pr: ProbeResult) -> bool:
+    """Copy the streams into an mp4 and check the result; False (and no
+    output file) when the copy is not usable, so the caller re-encodes."""
+    tmp = dst.with_name(dst.stem + ".remux.mp4")
+    try:
+        _run([
+            "ffmpeg", "-y", "-i", str(src),
+            "-map", "0:v:0", "-map", "0:a:0", "-c", "copy",
+            "-avoid_negative_ts", "make_zero", "-movflags", "+faststart",
+            str(tmp),
+        ])
+        out = parse_probe(probe(tmp))
+        ok = (abs(out.duration - pr.duration) <= max(0.5, 0.01 * pr.duration)
+              and (out.width, out.height) == (pr.width, pr.height)
+              and abs(out.fps - pr.fps) < 0.01)
+    except (IngestError, OSError, ValueError, subprocess.SubprocessError):
+        ok = False
+    if ok:
+        os.replace(tmp, dst)
+    else:
+        tmp.unlink(missing_ok=True)
+    return ok
+
+
 def normalize(src: Path, dst: Path, pr: ProbeResult) -> tuple[float, int, int]:
     """
     Transcode to the standard working format:
       H.264 CFR (30fps if source is VFR/odd, else min(source, 60)),
       max 1080p (preserve aspect), yuv420p, AAC 48k stereo.
     Returns (fps, width, height) of the normalized file.
+
+    F60: a source that already is this format (H.264 yuv420p, at most
+    1080p, a standard frame rate, AAC 48 kHz stereo; a Twitch or Kick
+    recording usually is) is copied instead of re-encoded, which is several
+    times faster. The copy is checked and falls back to re-encoding.
+    CLIPFORGE_INGEST=reencode turns the copy off.
     """
+    if ingest_mode() == "auto" and remux_reason(pr) is None \
+            and _remux(src, dst, pr):
+        print("[ingest] source already in the working format: copied, "
+              "not re-encoded")
+        return round(pr.fps, 3), pr.width, pr.height
     # Choose output fps: keep common rates, force weird/VFR ones to 30
     fps = pr.fps
     if fps < 10 or fps > 60:
@@ -195,12 +264,20 @@ def extract_audio(src: Path, dst: Path) -> None:
     ])
 
 
+PROXY_MAX_FPS = 30
+
+
 def make_proxy(src: Path, dst: Path) -> None:
-    """Small 480p proxy for per-frame vision work in Module 5."""
+    """Small 480p proxy for per-frame vision work in Module 5.
+
+    F60: reframe samples it by time at 5 fps, so it is capped at 30 fps,
+    encoded with the fastest preset, and gets a keyframe every second so
+    those seeks stay cheap."""
     _run([
         "ffmpeg", "-y", "-i", str(src),
-        "-vf", f"scale=-2:{PROXY_HEIGHT}",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+        "-vf", f"scale=-2:{PROXY_HEIGHT},fps=fps='min(source_fps,{PROXY_MAX_FPS})'",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+        "-g", str(PROXY_MAX_FPS),
         "-an",
         str(dst),
     ])

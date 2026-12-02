@@ -5,10 +5,36 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ClipForge</title>
 <style>
+  /* Design tokens: the JuanCode look (Apple-style glass, SF type, pill
+     controls), kept monotone: widgets are greyscale glass, and colour is
+     left only on small status text. Light or dark follows the device. */
   :root {
-    --bg:#0b0e14; --panel:#12161f; --panel2:#1a2029; --line:#242c38;
-    --text:#d6dde8; --dim:#7d8aa0; --accent:#4fd1c5; --warn:#f6ad55;
-    --good:#68d391; --bad:#fc8181;
+    --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Helvetica Neue",Inter,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+    --mono:"SF Mono",ui-monospace,"Cascadia Code","JetBrains Mono",Consolas,monospace;
+    --bg:#000000; --panel:rgba(255,255,255,.055); --panel2:rgba(255,255,255,.085); --line:rgba(255,255,255,.14);
+    --text:#f5f5f7; --dim:#c4c6cc; --accent:#f5f5f7; --warn:#ffb547;
+    --good:#34d399; --bad:#ff6b81;
+    --edge:rgba(255,255,255,.20); --hi:rgba(255,255,255,.10);
+    --depth:0 1px 2px rgba(0,0,0,.55),0 6px 16px rgba(0,0,0,.40);
+    --btn:linear-gradient(180deg,#ffffff,#d9dde3); --btn-ink:#0b0f14;
+    --brand:linear-gradient(100deg,#ffffff 0%,#d4d6db 55%,#9a9ca3 100%);
+    --nav-bg:rgba(14,14,16,.72); --tile:linear-gradient(160deg,rgba(255,255,255,.075),rgba(255,255,255,.03));
+    --video-bg:#0d0d0f;
+    color-scheme:dark;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg:#f5f5f7; --panel:rgba(255,255,255,.80); --panel2:rgba(0,0,0,.04); --line:rgba(0,0,0,.10);
+      --text:#1d1d1f; --dim:#6e6e73; --accent:#1d1d1f; --warn:#b45309;
+      --good:#047857; --bad:#d61f45;
+      --edge:rgba(255,255,255,.85); --hi:rgba(255,255,255,.95);
+      --depth:0 1px 2px rgba(20,30,50,.08),0 6px 16px rgba(20,30,50,.08);
+      --btn:linear-gradient(180deg,#34383e,#0f1114); --btn-ink:#ffffff;
+      --brand:linear-gradient(100deg,#1d1d1f 0%,#3a3a3f 55%,#7a7a80 100%);
+      --nav-bg:rgba(245,245,247,.72); --tile:linear-gradient(160deg,rgba(255,255,255,.95),rgba(255,255,255,.70));
+      --video-bg:#1d1d1f;
+      color-scheme:light;
+    }
   }
   * { box-sizing:border-box; margin:0; }
   body {
@@ -127,9 +153,199 @@
   #help dt { color:var(--accent); font-weight:bold; white-space:nowrap; }
   #help dd { margin:0; color:var(--text); }
   #help p { color:var(--dim); margin:10px 0; line-height:1.5; }
+  /* ---------- JuanCode-style layer (monotone). Older rules above read the
+     tokens; shapes, glass and type are set here, so restyling stays in one
+     place. The phone rules below still win for layout. ---------- */
+  body { font-family:var(--font); font-size:15px; letter-spacing:-0.011em;
+    -webkit-font-smoothing:antialiased; background:var(--bg); }
+  input, select, button { font-family:var(--font); }
+  .trim input, .clip .meta, #globalmetrics, #jobcount, .stagebar span, .score,
+  #help dt { font-family:var(--mono); font-variant-numeric:tabular-nums; }
+  header { position:sticky; top:0; z-index:5; height:52px; padding:0 22px; gap:20px;
+    background:var(--nav-bg); border-bottom:1px solid var(--line);
+    -webkit-backdrop-filter:blur(20px) saturate(180%); backdrop-filter:blur(20px) saturate(180%); }
+  header h1 { font-family:var(--mono); font-size:14px; font-weight:600; letter-spacing:.12em;
+    background:var(--brand); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  header .metrics, #jobcount { color:var(--dim); font-size:12.5px; }
+  #helpbtn { border-radius:999px; background:none; border-color:transparent; color:var(--text); opacity:.8; }
+  #helpbtn:hover { opacity:1; background:var(--panel2); border-color:transparent; }
+  #sidebar { width:300px; padding:16px 14px; gap:10px; border-right:1px solid var(--line); }
+  #detail { padding:24px 28px 48px; }
+  /* glass surfaces */
+  .job, .clip, .upload, #help, .toast {
+    background:var(--tile); border:1px solid var(--edge);
+    box-shadow:var(--depth), inset 0 1px 0 var(--hi);
+    -webkit-backdrop-filter:blur(24px) saturate(160%); backdrop-filter:blur(24px) saturate(160%); }
+  @media (prefers-color-scheme: dark) {
+    .job, .clip, .upload, #help, .toast { border-color:var(--line); }
+  }
+  .upload { border-radius:20px; border-style:dashed; border-color:var(--line); padding:18px 14px; color:var(--dim); font-weight:500; }
+  .upload:hover, .upload.dragover { border-color:var(--text); color:var(--text); }
+  .upload.dragover { background:var(--panel2); }
+  #sidebar.dragover { outline:1px solid var(--text); outline-offset:-6px; border-radius:20px; }
+  .upload progress { height:6px; border-radius:999px; accent-color:var(--text); }
+  .job { border-radius:16px; padding:12px 14px; transition:background .15s, border-color .15s; }
+  .job:hover { background:var(--panel2); }
+  .job.active { border-color:var(--text); box-shadow:var(--depth), inset 0 0 0 1px var(--text); }
+  .job .name { font-size:13.5px; font-weight:600; letter-spacing:-0.01em; }
+  .job .stage { font-size:12px; }
+  .clip { border-radius:22px; padding:16px; gap:12px; }
+  .clip.sel { border-color:var(--text); box-shadow:var(--depth), 0 0 0 1px var(--text); }
+  .clip video { border-radius:14px; background:var(--video-bg); }
+  .clip .hook { font-size:15px; font-weight:600; letter-spacing:-0.015em; line-height:1.35; }
+  .clip .meta { font-size:11.5px; color:var(--dim); }
+  .score { color:var(--text); font-weight:700; }
+  /* pills */
+  button { border-radius:999px; padding:8px 16px; min-height:36px; font-size:13px; font-weight:600;
+    background:var(--panel2); border:1px solid var(--line); color:var(--text); }
+  button:hover:not(:disabled) { background:color-mix(in srgb, var(--text) 10%, transparent); border-color:var(--line); }
+  button.approve.on { background:var(--btn); color:var(--btn-ink); border-color:transparent;
+    box-shadow:0 4px 14px rgba(0,0,0,.18), inset 0 1px 0 rgba(255,255,255,.25); }
+  button.reject.on { background:transparent; color:var(--bad); border-color:var(--line);
+    text-decoration:line-through; text-decoration-thickness:1px; }
+  .filters button { padding:6px 14px; min-height:32px; font-size:12.5px; font-weight:500; color:var(--dim); }
+  .filters button.on { background:var(--btn); color:var(--btn-ink); border-color:transparent; }
+  .trim button { padding:4px 11px; min-height:28px; font-size:12px; }
+  .stagebar { gap:8px; margin-bottom:22px; }
+  .stagebar span { padding:4px 12px; border-radius:999px; font-size:11.5px; background:var(--panel2); border-color:var(--line); color:var(--dim); }
+  .stagebar span.done { color:var(--text); border-color:var(--line); }
+  .stagebar span.now { color:var(--btn-ink); background:var(--btn); border-color:transparent; }
+  /* fields */
+  .trim input, .toolbar select { background:var(--panel2); border:1px solid var(--line); border-radius:10px;
+    color:var(--text); font-size:12px; padding:6px 8px; }
+  .trim input:focus, .toolbar select:focus, button:focus-visible, .job:focus-visible, .upload:focus-visible {
+    outline:2px solid var(--text); outline-offset:2px; }
+  .toolbar, #exportbar { color:var(--dim); font-size:13px; }
+  /* overlays */
+  .toast { border-radius:16px; border-left-width:1px; padding:12px 14px; font-size:13px; }
+  .toast.ok { box-shadow:var(--depth), inset 3px 0 0 var(--good); }
+  .toast.err { box-shadow:var(--depth), inset 3px 0 0 var(--bad); color:var(--text); }
+  .toast.info { box-shadow:var(--depth), inset 3px 0 0 var(--text); }
+  #help { border-radius:22px; padding:18px 20px; top:66px; }
+  #help h2 { color:var(--text); font-size:15px; letter-spacing:-0.02em; }
+  #help dt { color:var(--text); }
+  #help dd, #help p { color:var(--dim); }
+  .empty, .nomatch { color:var(--dim); font-size:15px; }
+  a.qa { color:var(--dim); }
+  a.qa:hover { color:var(--text); }
+  .clip .gate { font-family:var(--mono); font-size:11.5px; color:var(--dim);
+    padding:6px 10px; border-radius:10px; background:var(--panel2); border:1px solid var(--line); }
+  .clip.gated .gate { color:var(--text); border-style:dashed; border-color:var(--dim); }
+  .clip.gated { border-style:dashed; }
+  ::selection { background:color-mix(in srgb, var(--text) 25%, transparent); }
+  /* ---------- hand editor (F64), monotone like the rest ---------- */
+  body.editing { overflow:hidden; }
+  #editor { position:fixed; inset:0; z-index:40; background:var(--bg); display:flex; flex-direction:column;
+    padding:12px 16px 10px; gap:10px; }
+  #editor[hidden] { display:none !important; }
+  .ed-head, .ed-transport { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .ed-title { font-size:17px; letter-spacing:-0.02em; margin-right:6px; }
+  .ed-spacer { flex:1; }
+  #editor button.primary { background:var(--btn); color:var(--btn-ink); border-color:transparent; }
+  .ed-main { flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:12px; }
+  .ed-monitor { position:relative; background:#000; border-radius:18px; overflow:hidden; border:1px solid var(--line);
+    display:flex; align-items:center; justify-content:center; min-height:0; }
+  .ed-monitor video { width:100%; height:100%; object-fit:contain; }
+  .ed-cap { position:absolute; left:50%; bottom:12%; transform:translateX(-50%); max-width:80%; text-align:center;
+    font-weight:800; font-size:clamp(14px,2.2vw,26px); color:#fff; text-shadow:0 0 4px #000,0 0 2px #000; pointer-events:none; }
+  .ed-inspector { overflow-y:auto; display:flex; flex-direction:column; gap:10px; }
+  .ed-sec { background:var(--tile); border:1px solid var(--line); border-radius:16px; padding:12px 14px;
+    display:flex; flex-direction:column; gap:8px; }
+  .ed-sec.dim { opacity:.5; }
+  .ed-sec h3 { font-size:13px; letter-spacing:-0.01em; }
+  .ed-row { display:flex; gap:8px; flex-wrap:wrap; font-size:12px; color:var(--dim); }
+  .ed-sec input[type=number], .ed-sec textarea { width:100%; background:var(--panel2); color:var(--text);
+    border:1px solid var(--line); border-radius:10px; padding:6px 8px; font-family:var(--mono); font-size:12px; }
+  .ed-row label { flex:1; display:flex; align-items:center; gap:6px; }
+  .ed-sec textarea { font-family:var(--font); font-size:13px; resize:vertical; }
+  .ed-check { font-size:13px; display:flex; gap:8px; align-items:center; }
+  .ed-check input { accent-color:var(--text); }
+  .ed-hint, .ed-keys { font-size:11.5px; color:var(--dim); line-height:1.45; }
+  .ed-status { font-size:12px; font-family:var(--mono); }
+  .ed-time, .ed-len { font-family:var(--mono); font-size:12.5px; color:var(--dim); font-variant-numeric:tabular-nums; }
+  .ed-time { color:var(--text); min-width:70px; }
+  .ed-len.bad { color:var(--bad); }
+  .ed-zoomlbl { font-size:12px; color:var(--dim); display:flex; align-items:center; gap:6px; }
+  .ed-zoom { accent-color:var(--text); width:120px; }
+  .ed-timeline { display:grid; grid-template-columns:44px minmax(0,1fr); border:1px solid var(--line); border-radius:16px;
+    background:var(--tile); overflow:hidden; flex:none; }
+  .ed-labels { display:flex; flex-direction:column; border-right:1px solid var(--line); }
+  .ed-lbl { height:44px; display:grid; place-items:center; font-family:var(--mono); font-size:11px; color:var(--dim);
+    border-top:1px solid var(--line); }
+  .ed-lbl:nth-child(3) { height:60px; }
+  .ed-lbl-ruler { height:24px; border-top:0; }
+  .ed-scroll { overflow-x:auto; overflow-y:hidden; }
+  .ed-lanes { position:relative; cursor:text; user-select:none; touch-action:none; }
+  .ed-ruler { position:relative; height:24px; border-bottom:1px solid var(--line); }
+  .ed-tick { position:absolute; top:0; height:100%; padding-left:4px; border-left:1px solid var(--line);
+    font-family:var(--mono); font-size:10px; color:var(--dim); line-height:24px; white-space:nowrap; }
+  .ed-lane { position:relative; height:44px; border-top:1px solid var(--line); }
+  .ed-a1 { height:60px; }
+  .ed-wave { position:absolute; left:0; top:2px; height:56px; }
+  .ed-piece { position:absolute; top:5px; height:34px; border-radius:8px; background:var(--panel2);
+    border:1px solid var(--dim); overflow:hidden; cursor:pointer; }
+  .ed-piece.on { background:color-mix(in srgb, var(--text) 22%, transparent); border-color:var(--text); }
+  .ed-plabel { position:absolute; left:12px; right:12px; top:0; line-height:32px; font-size:11px; font-family:var(--mono);
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; pointer-events:none; }
+  .ed-hl, .ed-hr { position:absolute; top:0; bottom:0; width:9px; cursor:ew-resize; background:color-mix(in srgb, var(--text) 35%, transparent); }
+  .ed-hl { left:0; } .ed-hr { right:0; }
+  .ed-capblock { position:absolute; top:7px; height:30px; padding:0 6px; border-radius:7px; font-size:10.5px; line-height:30px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; background:var(--panel2); border:1px solid var(--line);
+    color:var(--text); cursor:pointer; }
+  .ed-capblock.out { opacity:.35; }
+  .ed-capblock.on { border-color:var(--text); }
+  .ed-t1.off .ed-capblock { opacity:.2; text-decoration:line-through; }
+  .ed-playhead { position:absolute; top:0; bottom:0; width:2px; margin-left:-1px; background:var(--text); pointer-events:none; }
+  .ed-playhead::before { content:""; position:absolute; top:0; left:-5px; border:6px solid transparent; border-top-color:var(--text); }
+  .edittag { align-self:center; font-family:var(--mono); font-size:11.5px; color:var(--dim); }
+  .edittag.bad { color:var(--bad); }
+  @media (max-width:900px) {
+    .ed-main { grid-template-columns:1fr; grid-template-rows:minmax(200px,1fr) auto; }
+    .ed-inspector { max-height:30vh; }
+  }
+  /* ---------- style library and the video-type question, F65 ---------- */
+  #styles { position:fixed; inset:0; z-index:40; background:var(--bg); display:flex; flex-direction:column; padding:12px 16px; gap:12px; }
+  #styles[hidden], #typeprompt[hidden] { display:none !important; }
+  #stylesbtn { border-radius:999px; background:none; border-color:transparent; color:var(--text); opacity:.8; margin-left:auto; }
+  #stylesbtn:hover { opacity:1; background:var(--panel2); }
+  #stylesbtn + #helpbtn { margin-left:0; }
+  .st-main { flex:1; min-height:0; display:grid; grid-template-columns:220px minmax(0,1fr); gap:14px; }
+  .st-nav { display:flex; flex-direction:column; gap:6px; overflow-y:auto; }
+  .st-nav button { display:flex; justify-content:space-between; border-radius:12px; font-weight:500; text-align:left; }
+  .st-nav button.on { background:var(--btn); color:var(--btn-ink); border-color:transparent; }
+  .st-count { font-family:var(--mono); opacity:.7; }
+  .st-body { overflow-y:auto; display:flex; flex-direction:column; gap:12px; padding-bottom:24px; }
+  .st-body h2 { font-size:26px; letter-spacing:-0.03em; }
+  .st-sub, .st-hint, .st-empty, .st-meta { color:var(--dim); font-size:12.5px; }
+  .st-sec { background:var(--tile); border:1px solid var(--line); border-radius:18px; padding:14px 16px; display:flex; flex-direction:column; gap:10px; }
+  .st-sec h3 { font-size:13.5px; }
+  .st-guide { white-space:pre-wrap; font-family:var(--font); font-size:13.5px; line-height:1.55; }
+  .st-table { border-collapse:collapse; font-size:12.5px; width:100%; max-width:620px; }
+  .st-table th, .st-table td { text-align:left; padding:5px 10px 5px 0; border-bottom:1px solid var(--line); }
+  .st-table td:nth-child(n+2) { font-family:var(--mono); font-variant-numeric:tabular-nums; }
+  .st-table th { color:var(--dim); font-weight:500; }
+  .st-form { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .st-form input[type=text] { background:var(--panel2); border:1px solid var(--line); border-radius:10px; color:var(--text); padding:7px 10px; font-size:13px; width:170px; }
+  .st-form input[type=file] { font-size:12.5px; color:var(--dim); }
+  #styles button.primary { background:var(--btn); color:var(--btn-ink); border-color:transparent; }
+  .st-status { font-family:var(--mono); font-size:12px; }
+  .st-ref { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 0; border-top:1px solid var(--line); }
+  .st-ref:first-of-type { border-top:0; }
+  .st-ref > div { display:flex; flex-direction:column; gap:2px; min-width:0; }
+  #typeprompt { position:fixed; inset:0; z-index:45; background:rgba(0,0,0,.45); display:grid; place-items:center; padding:16px;
+    -webkit-backdrop-filter:blur(6px); backdrop-filter:blur(6px); }
+  .tp-card { width:min(640px,100%); background:var(--bg); border:1px solid var(--line); border-radius:22px; padding:20px; display:flex; flex-direction:column; gap:12px; box-shadow:var(--depth); }
+  .tp-card h2 { font-size:20px; letter-spacing:-0.02em; }
+  .tp-sub { color:var(--dim); font-size:13px; }
+  .tp-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:8px; }
+  .typebtn { display:flex; flex-direction:column; align-items:flex-start; gap:2px; border-radius:14px; padding:10px 12px; min-height:56px; text-align:left; }
+  .typebtn span { font-size:11.5px; color:var(--dim); font-weight:500; }
+  .typebtn:hover span, .typebtn:focus-visible span { color:var(--text); }
+  .tp-foot { display:flex; gap:8px; justify-content:flex-end; }
+  @media (max-width:760px) { .st-main { grid-template-columns:1fr; } .st-nav { flex-direction:row; overflow-x:auto; } }
   /* phone: the job list sits above the clip detail instead of beside it */
   @media (max-width:700px) {
-    header { flex-wrap:wrap; padding:10px 16px; gap:8px 12px; }
+    header { flex-wrap:wrap; height:auto; padding:10px 16px; gap:8px 12px; }
     header .metrics { margin-left:0; flex-basis:100%; order:3; }
     main { flex-direction:column; }
     #sidebar {
@@ -151,6 +367,7 @@
   <h1>CLIPFORGE</h1>
   <span id="jobcount"></span>
   <span class="metrics" id="globalmetrics"></span>
+  <button type="button" id="stylesbtn" title="reference videos per video type">styles</button>
   <button type="button" id="helpbtn" aria-expanded="false" aria-controls="help">? shortcuts</button>
 </header>
 <main>
@@ -166,6 +383,9 @@
   <div id="detail"><div class="empty">select or upload a video →</div></div>
 </main>
 <div id="help" role="dialog" aria-label="Keyboard shortcuts" hidden></div>
+<div id="editor" role="dialog" aria-label="Clip editor" hidden></div>
+<div id="styles" role="dialog" aria-label="Style library" hidden></div>
+<div id="typeprompt" role="dialog" aria-label="Video type" hidden></div>
 <div id="toasts" aria-live="polite"></div>
 <script>
 "use strict";
@@ -187,7 +407,8 @@ function h(tag, attrs, ...kids) {
     else if (k === "text") e.textContent = v;
     else e.setAttribute(k, v);
   }
-  e.append(...kids);
+  // null / false children are "nothing here" (optional sections), not text
+  e.append(...kids.filter(k => k !== null && k !== undefined && k !== false));
   return e;
 }
 
@@ -251,7 +472,7 @@ function clearUploadMessages() { $("#uploadmsg").replaceChildren(); }
 
 // POST one file with XMLHttpRequest, because fetch() cannot report upload
 // progress. onPct gets a whole percentage while the bytes go out.
-function postFile(file, onPct) {
+function postFile(file, category, onPct) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/jobs");
@@ -275,22 +496,34 @@ function postFile(file, onPct) {
     };
     const fd = new FormData();
     fd.append("file", file);
+    if (category) fd.append("category", category);
     xhr.send(fd);
   });
 }
 
 // Accept files from the picker or a drop: reject non-videos on the spot (no
 // request), queue the rest. Uploads then run strictly one after another.
-function addFiles(files) {
+async function addFiles(files) {
   const list = [...files];
   if (!list.length) return;
   if (!uploading) { clearUploadMessages(); uploadTotal = uploadDone = 0; }
+  const videos = [];
   for (const f of list) {
     if (!isVideoName(f.name)) {
       uploadMessage(`${f.name}: not a video file (accepted: ${ACCEPTED_EXT.join(" ")})`);
       continue;
     }
-    uploadQueue.push(f);
+    videos.push(f);
+  }
+  if (!videos.length) return;
+  // F65: once the style library exists, ask which kind of video this is
+  let category = null;
+  if (STY.started && STY.cats.length && !STY.prompt) {
+    category = await askVideoType(videos);
+    if (category === undefined) { toast("upload cancelled", "info"); return; }
+  }
+  for (const f of videos) {
+    uploadQueue.push({f, category});
     uploadTotal++;
   }
   if (!uploading && uploadQueue.length) pumpUploads();
@@ -299,11 +532,11 @@ function addFiles(files) {
 async function pumpUploads() {
   uploading = true;
   while (uploadQueue.length) {
-    const f = uploadQueue.shift();
+    const {f, category} = uploadQueue.shift();
     const tag = `${f.name}${uploadTotal > 1 ? ` (${uploadDone + 1}/${uploadTotal})` : ""}`;
     setUploadLabel(`uploading ${tag} · 0%`, true, 0);
     try {
-      const {job_id} = await postFile(f, pct => {
+      const {job_id} = await postFile(f, category, pct => {
         setUploadLabel(pct < 100 ? `uploading ${tag} · ${pct}%` : `uploaded ${tag} · 100% · ingesting…`, true, pct);
       });
       uploadDone++;
@@ -392,7 +625,7 @@ async function refresh() {
   } catch (err) { failure = err; }
 
   if (jobs) {
-    wasPolling = jobs.some(j => j.running);
+    wasPolling = jobs.some(j => j.running || j.editing);
     if (wasPolling) delay = POLL_MS;
     try {
       renderJobs(jobs);
@@ -452,11 +685,12 @@ function renderJobs(jobs) {
     if (!e) { e = buildJobEl(j.job_id); jobEls.set(j.job_id, e); }
     e.el.classList.toggle("active", j.job_id === currentJob);
     e.name.textContent = j.filename;
-    e.name.title = j.filename;
+    e.name.title = j.filename + (j.campaign ? " · campaign " + j.campaign : "") +
+      (j.segment ? " · recording " + j.segment.session : "");
     const failed = j.failed && !j.running;      // a retry in progress is not "failed"
     e.stage.classList.toggle("failed", failed);
     e.stage.classList.toggle("warn", !failed && !j.running && !!j.warning);
-    e.stage.textContent =
+    e.stage.textContent = (j.segment ? `seg ${j.segment.index} · ` : "") +
       (failed ? "FAILED" : (j.warning && !j.running) ? "NO CLIPS" : j.stage) +
       (j.progress && j.stage !== "rendered" ? " · " + j.progress : "") +
       " · " + Math.round(j.duration) + "s";
@@ -582,9 +816,17 @@ async function renderDetail(jobId) {
     D.exportText.textContent =
       `job metrics: ${m.reviewed}/${j.clips.length} reviewed` +
       (m.approval_rate !== null ? " · approval " + (m.approval_rate*100).toFixed(0) + "%" : "") +
-      ` · avg trim ${m.avg_trim_adjustment_sec}s`;
+      ` · avg trim ${m.avg_trim_adjustment_sec}s` + gateSummary(j);
   }
   syncClips(j);
+}
+
+function gateSummary(j) {
+  const gated = j.clips.filter(c => c.gate);
+  if (!gated.length) return "";
+  const drops = gated.filter(c => c.gate.decision === "remove").length;
+  const mode = gated[0].gate.mode;
+  return ` · gate (${mode}): ${mode === "shadow" ? "would drop" : "drops"} ${drops} of ${gated.length}`;
 }
 
 function syncClips(j) {
@@ -702,17 +944,21 @@ function buildCard(id, jobId) {
   const qa = h("a", {class: "qa", target: "_blank", rel: "noopener", text: "QA sheet"});
   const qaWrap = h("span", {hidden: ""}, " · ", qa);
   const meta = h("div", {class: "meta"}, score, info, h("br"), reason, qaWrap);
+  const gate = h("div", {class: "gate", hidden: ""});
   const ts = field("start", "start"), te = field("end", "end"), tn = field("note", "note", "note");
   const setBtn = (act, text, title) => h("button", {type: "button", "data-act": act, text, title});
   const approve = h("button", {type: "button", class: "approve", "data-act": "approved", text: "✓ approve"});
   const reject = h("button", {type: "button", class: "reject", "data-act": "rejected", text: "✗ reject"});
+  const edit = h("button", {type: "button", class: "editbtn", "data-act": "edit", text: "✎ edit", hidden: "",
+                            title: "open this clip in the editor"});
+  const editTag = h("span", {class: "edittag", hidden: ""});
   const el = h("div", {class: "clip", "data-clip": id, "data-job": jobId},
-    slot, hook, meta,
+    slot, hook, meta, gate,
     h("div", {class: "trim"}, "trim: ",
       ts, setBtn("setstart", "set start", "use the video's current time ( [ )"),
       te, setBtn("setend", "set end", "use the video's current time ( ] )"), tn),
-    h("div", {class: "btnrow"}, approve, reject));
-  return {id, jobId, el, slot, video: null, scoreNum: 0, start: 0, decision: null, localAt: 0, hook, score, info, reason, qa, qaWrap, ts, te, tn, approve, reject};
+    h("div", {class: "btnrow"}, approve, reject, edit, editTag));
+  return {id, jobId, el, slot, video: null, scoreNum: 0, start: 0, decision: null, localAt: 0, hook, score, info, reason, qa, qaWrap, gate, gated: false, edit, editTag, ready: false, videoV: null, ts, te, tn, approve, reject};
 }
 
 // Fill a field from the server unless the reviewer is editing it.
@@ -729,6 +975,7 @@ function setDecision(card, decision) {
   card.decision = decision;
   card.approve.classList.toggle("on", decision === "approved");
   card.reject.classList.toggle("on", decision === "rejected");
+  card.edit.hidden = !(decision === "approved" && card.ready);
 }
 
 function updateCard(card, c, jobId) {
@@ -739,6 +986,7 @@ function updateCard(card, c, jobId) {
   card.score.textContent = "score " + c.score;
   card.info.textContent = ` · ${c.type} · ${c.duration}s · ${c.start.toFixed(1)}s → ${c.end.toFixed(1)}s`;
   card.reason.textContent = c.reason ? c.reason : "";
+  showGate(card, c.gate);
   card.qaWrap.hidden = !c.video_ready;
   const base = `/api/jobs/${encodeURIComponent(jobId)}/clips/${c.id}`;
   if (c.video_ready) {
@@ -747,6 +995,12 @@ function updateCard(card, c, jobId) {
     if (!card.video) {
       card.video = h("video", {controls: "", preload: "metadata", src: base + "/video"});
       card.slot.replaceChildren(card.video);
+      card.videoV = c.video_v;
+    } else if (c.video_v && card.videoV !== null && c.video_v !== card.videoV) {
+      // a new render (hand edit or reset) replaced the file: load it
+      card.videoV = c.video_v;
+      card.video.pause();
+      card.video.src = `${base}/video?v=${c.video_v}`;
     }
   } else if (!card.video && !card.slot.firstChild) {
     card.slot.append(h("div", {class: "meta", text: "rendering…"}));
@@ -754,7 +1008,32 @@ function updateCard(card, c, jobId) {
   setField(card.ts, r?.adjusted_start);
   setField(card.te, r?.adjusted_end);
   setField(card.tn, r?.note);
+  card.ready = c.video_ready && c.edit_state !== "rendering";
+  const tags = {rendering: "rendering edit…", failed: "edit failed: previous version kept", edited: "hand-edited"};
+  card.editTag.hidden = !c.edit_state;
+  card.editTag.textContent = tags[c.edit_state] || "";
+  card.editTag.classList.toggle("bad", c.edit_state === "failed");
   if (!(card.localAt > passStartedAt)) setDecision(card, r ? r.decision : null);
+  else setDecision(card, card.decision);
+}
+
+// The quality gate's decision (F59/F62). In shadow mode nothing is removed:
+// the line says what enforce mode would do, so thresholds can be judged.
+function showGate(card, g) {
+  card.gated = !!g && g.decision === "remove";
+  card.el.classList.toggle("gated", card.gated);
+  card.gate.hidden = !g;
+  if (!g) return;
+  const labels = g.failed.map(f => f.label);
+  if (!card.gated) {
+    card.gate.textContent = "gate: keep" +
+      (labels.length ? ` · ${g.strikes}/${g.max_strikes} strikes: ${labels.join(", ")}` : "");
+  } else {
+    const verb = g.removed ? "gate removed" : g.mode === "enforce" ? "gate drops" : "gate would drop";
+    const hard = g.failed.find(f => f.kind === "hard");
+    card.gate.textContent = verb + " · " +
+      (hard ? hard.label : `${g.strikes}/${g.max_strikes} strikes: ${labels.join(", ")}`);
+  }
 }
 
 // remember which fields the reviewer has typed into, so polling never overwrites them
@@ -798,6 +1077,11 @@ $("#detail").addEventListener("click", e => {
     const el = btn.closest(".clip");
     if (!el) return;
     if (act === "approved" || act === "rejected") review(el.dataset.job, Number(el.dataset.clip), act);
+    else if (act === "edit") {
+      const card = cards.get(Number(el.dataset.clip));
+      if (card && card.video) card.video.pause();
+      edOpen(el.dataset.job, Number(el.dataset.clip));
+    }
     else if (act === "setstart" || act === "setend") {
       const card = cards.get(Number(el.dataset.clip));
       if (card && card.el === el) setTrimFromPlayhead(card, act === "setstart" ? "start" : "end");
@@ -927,6 +1211,7 @@ $("#helpbtn").addEventListener("click", () => toggleHelp());
 $("#helpclose").addEventListener("click", () => toggleHelp(false));
 
 document.addEventListener("keydown", e => {
+  if (ED.open || STY.open || STY.prompt) return;   // dialogs have their own keys
   if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   const s = KEYMAP.get(key);
@@ -963,6 +1248,638 @@ async function exportExamples(jobId) {
     toast(`wrote ${r.written.length} example file(s) to ${r.examples_dir}`, "ok");
   } catch (err) { toast("export failed: " + errText(err), "err"); }
 }
+
+// ---------- hand editor (F64): Premiere-style edit of one approved clip ----------
+// Monitor (source around the clip) + inspector, then a timeline with a ruler,
+// V1 (kept pieces), A1 (waveform) and T1 (captions). The edit is source
+// seconds; "save & render" sends it and only that clip is re-rendered.
+const ED = {open: false, jobId: null, clipId: null, info: null, edit: null,
+            sel: null, cap: null, undo: [], pps: 40, wave: null, raf: 0,
+            dirty: false, drag: null, ui: null};
+const DRAFTS = new Map();          // "job:clip" -> unsaved edit, kept while the page is open
+const EDIT_SHORTCUTS = [
+  {keys: [" "], label: "Space", desc: "play / pause the edit", run: () => edTogglePlay()},
+  {keys: ["s"], label: "S", desc: "split the piece at the playhead", run: () => edSplit()},
+  {keys: ["Delete", "Backspace"], label: "Del", desc: "delete the selected piece", run: () => edDelete()},
+  {keys: ["n"], label: "N", desc: "add a 2 s piece at the playhead (in a gap)", run: () => edAddPiece()},
+  {keys: ["ArrowLeft"], label: "←", desc: "back one frame (Shift: 1 s)", repeat: true, run: e => edNudge(e.shiftKey ? -1 : -1 / 30)},
+  {keys: ["ArrowRight"], label: "→", desc: "forward one frame (Shift: 1 s)", repeat: true, run: e => edNudge(e.shiftKey ? 1 : 1 / 30)},
+  {keys: ["Home"], label: "Home", desc: "go to the start of the edit", run: () => edSeek(ED.edit.ranges[0][0])},
+  {keys: ["Escape"], label: "Esc", desc: "close the editor (the draft is kept)", run: () => edClose()},
+];
+const EDIT_KEYMAP = new Map();
+for (const s of EDIT_SHORTCUTS) for (const k of s.keys) EDIT_KEYMAP.set(k, s);
+
+const edKey = (jobId, clipId) => jobId + ":" + clipId;
+const edClone = x => JSON.parse(JSON.stringify(x));
+const edTotal = () => ED.edit.ranges.reduce((s, [a, b]) => s + (b - a), 0);
+function edFmt(t) {
+  const m = Math.floor(t / 60), s = t - m * 60;
+  return `${m}:${s.toFixed(2).padStart(5, "0")}`;
+}
+
+function edBuild() {
+  const btn = (act, text, title, cls) => h("button", {type: "button", "data-ed": act, text, title, class: cls});
+  const video = h("video", {preload: "auto", playsinline: ""});
+  const capOverlay = h("div", {class: "ed-cap", hidden: ""});
+  const monitor = h("div", {class: "ed-monitor"}, video, capOverlay);
+  const time = h("span", {class: "ed-time"});
+  const length = h("span", {class: "ed-len"});
+  const playBtn = btn("play", "▶ play", "play / pause the edit (Space)");
+  const zoom = h("input", {type: "range", min: "8", max: "200", step: "1", value: "40",
+                           "aria-label": "timeline zoom", class: "ed-zoom"});
+  const transport = h("div", {class: "ed-transport"}, playBtn, time, length,
+    h("span", {class: "ed-spacer"}),
+    btn("split", "split (S)", "split the piece at the playhead"),
+    btn("delete", "delete (Del)", "delete the selected piece"),
+    btn("add", "+ piece (N)", "add a piece at the playhead, in a gap"),
+    btn("undo", "undo", "undo (Ctrl+Z)"),
+    h("label", {class: "ed-zoomlbl"}, "zoom ", zoom));
+
+  // inspector
+  const pieceStart = h("input", {type: "number", step: "0.01", "data-edf": "pstart", "aria-label": "piece start"});
+  const pieceEnd = h("input", {type: "number", step: "0.01", "data-edf": "pend", "aria-label": "piece end"});
+  const pieceBox = h("section", {class: "ed-sec"}, h("h3", {text: "Selected piece"}),
+    h("div", {class: "ed-row"}, h("label", {}, "in ", pieceStart), h("label", {}, "out ", pieceEnd)),
+    h("p", {class: "ed-hint", text: "Seconds in the source. Drag a piece's edges on V1 to trim."}));
+  const capText = h("textarea", {rows: "3", maxlength: "120", "data-edf": "captext", "aria-label": "caption text"});
+  const capBox = h("section", {class: "ed-sec"}, h("h3", {text: "Caption"}), capText,
+    h("p", {class: "ed-hint", text: "Click a caption on T1 to fix its words. Empty = no caption there."}));
+  const capsOn = h("input", {type: "checkbox", "data-edf": "capson"});
+  const status = h("p", {class: "ed-status"});
+  const clipBox = h("section", {class: "ed-sec"}, h("h3", {text: "Clip"}),
+    h("label", {class: "ed-check"}, capsOn, " burn in captions"),
+    status,
+    h("p", {class: "ed-hint", text: "An edited clip keeps the crop or layout, captions and campaign label. " +
+      "Punch-in, context overlay, end card and added sound are not re-applied yet."}));
+  const inspector = h("div", {class: "ed-inspector"}, pieceBox, capBox, clipBox);
+
+  // timeline
+  const ruler = h("div", {class: "ed-ruler"});
+  const v1 = h("div", {class: "ed-lane ed-v1"});
+  const waveCanvas = h("canvas", {class: "ed-wave", height: "56"});
+  const a1 = h("div", {class: "ed-lane ed-a1"}, waveCanvas);
+  const t1 = h("div", {class: "ed-lane ed-t1"});
+  const playhead = h("div", {class: "ed-playhead"});
+  const lanes = h("div", {class: "ed-lanes"}, ruler, v1, a1, t1, playhead);
+  const scroller = h("div", {class: "ed-scroll"}, lanes);
+  const labels = h("div", {class: "ed-labels"}, h("div", {class: "ed-lbl ed-lbl-ruler"}),
+    h("div", {class: "ed-lbl", text: "V1"}), h("div", {class: "ed-lbl", text: "A1"}), h("div", {class: "ed-lbl", text: "T1"}));
+  const timeline = h("div", {class: "ed-timeline"}, labels, scroller);
+
+  const title = h("h2", {class: "ed-title"});
+  const head = h("div", {class: "ed-head"}, title, h("span", {class: "ed-spacer"}),
+    btn("reset", "reset to automatic cut", "bring back the pipeline's render"),
+    btn("save", "save & render", "render this clip from the edit", "primary"),
+    btn("close", "close", "close the editor (Esc); the draft is kept"));
+  const keys = h("p", {class: "ed-keys", text: EDIT_SHORTCUTS.map(s => `${s.label} ${s.desc}`).join(" · ") + " · Ctrl+Z undo"});
+  $("#editor").replaceChildren(head, h("div", {class: "ed-main"}, monitor, inspector), transport, timeline, keys);
+  ED.ui = {video, capOverlay, time, length, playBtn, zoom, pieceStart, pieceEnd, capText, capsOn, status,
+           ruler, v1, a1, t1, waveCanvas, playhead, lanes, scroller, title, pieceBox, capBox};
+  edWire();
+}
+
+async function edOpen(jobId, clipId) {
+  if (!$("#editor").firstChild) edBuild();
+  let info;
+  try {
+    info = await api(`/api/jobs/${encodeURIComponent(jobId)}/clips/${clipId}/edit`);
+  } catch (err) { toast("editor could not open: " + errText(err), "err"); return; }
+  const draft = DRAFTS.get(edKey(jobId, clipId));
+  Object.assign(ED, {open: true, jobId, clipId, info, edit: draft ? edClone(draft) : info.edit,
+                     sel: 0, cap: null, undo: [], wave: null, dirty: !!draft});
+  const u = ED.ui;
+  u.title.textContent = `Edit clip ${clipId}`;
+  u.video.src = `/api/jobs/${encodeURIComponent(jobId)}/source`;
+  $("#editor").hidden = false;
+  document.body.classList.add("editing");
+  if (draft) toast("unsaved draft restored", "info");
+  // fit the window to the timeline width
+  const [w0, w1] = info.window;
+  const fit = Math.max(8, Math.min(200, Math.floor((u.scroller.clientWidth - 20) / Math.max(1, w1 - w0))));
+  ED.pps = fit; u.zoom.value = String(fit);
+  edRender();
+  edSeek(ED.edit.ranges[0][0]);
+  u.scroller.scrollLeft = Math.max(0, (ED.edit.ranges[0][0] - w0) * ED.pps - 80);
+  try {
+    ED.wave = await api(`/api/jobs/${encodeURIComponent(jobId)}/waveform?start=${w0}&end=${w1}`);
+    if (ED.open && ED.jobId === jobId && ED.clipId === clipId) edDrawWave();
+  } catch (_) { /* no waveform: the lane stays empty */ }
+}
+
+function edClose() {
+  if (!ED.open) return true;
+  edStop();
+  if (ED.dirty) DRAFTS.set(edKey(ED.jobId, ED.clipId), edClone(ED.edit));
+  ED.open = false;
+  ED.ui.video.removeAttribute("src");
+  ED.ui.video.load();
+  $("#editor").hidden = true;
+  document.body.classList.remove("editing");
+  return true;
+}
+
+function edChange() {            // call before every change, for undo
+  ED.undo.push(edClone(ED.edit));
+  if (ED.undo.length > 100) ED.undo.shift();
+  ED.dirty = true;
+}
+function edUndo() {
+  const prev = ED.undo.pop();
+  if (!prev) return;
+  ED.edit = prev;
+  ED.sel = Math.min(ED.sel ?? 0, ED.edit.ranges.length - 1);
+  ED.cap = null;
+  edRender();
+}
+
+// ----- drawing
+const edX = t => (t - ED.info.window[0]) * ED.pps;
+function edRender() {
+  const u = ED.ui, [w0, w1] = ED.info.window, width = Math.ceil((w1 - w0) * ED.pps);
+  u.lanes.style.width = width + "px";
+  // ruler: a tick every 1/2/5/10/30 s, whichever keeps them >= 60 px apart
+  const step = [0.5, 1, 2, 5, 10, 30, 60].find(s => s * ED.pps >= 60) || 60;
+  const ticks = [];
+  for (let t = Math.ceil(w0 / step) * step; t <= w1; t += step) {
+    const tick = h("span", {class: "ed-tick", text: edFmt(t)});
+    tick.style.left = edX(t) + "px";
+    ticks.push(tick);
+  }
+  u.ruler.replaceChildren(...ticks);
+  // V1 pieces
+  u.v1.replaceChildren(...ED.edit.ranges.map(([a, b], i) => {
+    const el = h("div", {class: "ed-piece" + (i === ED.sel ? " on" : ""), "data-piece": String(i),
+                         title: `${edFmt(a)} → ${edFmt(b)} (${(b - a).toFixed(2)} s)`},
+      h("span", {class: "ed-hl", "data-handle": "l"}),
+      h("span", {class: "ed-plabel", text: `${i + 1} · ${(b - a).toFixed(1)}s`}),
+      h("span", {class: "ed-hr", "data-handle": "r"}));
+    el.style.left = edX(a) + "px";
+    el.style.width = Math.max(4, (b - a) * ED.pps) + "px";
+    return el;
+  }));
+  // T1 captions
+  u.t1.replaceChildren(...ED.edit.captions.map((c, i) => {
+    const kept = ED.edit.ranges.some(([a, b]) => c.end > a && c.start < b);
+    const el = h("div", {class: "ed-capblock" + (i === ED.cap ? " on" : "") + (kept ? "" : " out"),
+                         "data-cap": String(i), title: c.text, text: c.text});
+    el.style.left = edX(c.start) + "px";
+    el.style.width = Math.max(4, (c.end - c.start) * ED.pps - 2) + "px";
+    return el;
+  }));
+  u.t1.classList.toggle("off", !ED.edit.captions_on);
+  edDrawWave();
+  edInspector();
+  edPlayhead();
+}
+
+function edDrawWave() {
+  const u = ED.ui, cv = u.waveCanvas, [w0, w1] = ED.info.window;
+  const cssW = Math.ceil((w1 - w0) * ED.pps);
+  const w = Math.min(cssW, 8000);
+  cv.style.width = cssW + "px";
+  cv.width = w;
+  const g = cv.getContext("2d");
+  g.clearRect(0, 0, w, cv.height);
+  if (!ED.wave || !ED.wave.peaks.length) return;
+  const css = getComputedStyle(document.documentElement);
+  const on = css.getPropertyValue("--text").trim() || "#fff";
+  const off = css.getPropertyValue("--dim").trim() || "#888";
+  const peaks = ED.wave.peaks, rate = ED.wave.rate, mid = cv.height / 2;
+  const kept = t => ED.edit.ranges.some(([a, b]) => t >= a && t < b);
+  for (let x = 0; x < w; x++) {
+    const t0 = w0 + (x / w) * (w1 - w0), t1 = w0 + ((x + 1) / w) * (w1 - w0);
+    const i0 = Math.max(0, Math.floor((t0 - ED.wave.start) * rate));
+    const i1 = Math.min(peaks.length, Math.max(i0 + 1, Math.ceil((t1 - ED.wave.start) * rate)));
+    let p = 0;
+    for (let i = i0; i < i1; i++) p = Math.max(p, peaks[i]);
+    const hgt = Math.max(1, p * (mid - 2));
+    g.fillStyle = kept(t0) ? on : off;
+    g.globalAlpha = kept(t0) ? 0.85 : 0.3;
+    g.fillRect(x, mid - hgt, 1, hgt * 2);
+  }
+  g.globalAlpha = 1;
+}
+
+function edInspector() {
+  const u = ED.ui, r = ED.edit.ranges[ED.sel];
+  u.pieceBox.classList.toggle("dim", !r);
+  if (r && document.activeElement !== u.pieceStart) u.pieceStart.value = r[0].toFixed(2);
+  if (r && document.activeElement !== u.pieceEnd) u.pieceEnd.value = r[1].toFixed(2);
+  const c = ED.cap === null ? null : ED.edit.captions[ED.cap];
+  u.capText.disabled = !c;
+  if (document.activeElement !== u.capText) u.capText.value = c ? c.text : "";
+  u.capsOn.checked = ED.edit.captions_on;
+  const total = edTotal();
+  u.length.textContent = `edit ${total.toFixed(1)} s · ${ED.edit.ranges.length} piece${ED.edit.ranges.length === 1 ? "" : "s"}`;
+  u.length.classList.toggle("bad", total > ED.info.limits.max_total);
+  u.status.textContent = ED.dirty ? "draft: not rendered yet" :
+    ED.info.saved ? "this edit is rendered" : "automatic cut (no hand edit yet)";
+}
+
+function edPlayhead() {
+  const t = ED.ui.video.currentTime || 0;
+  ED.ui.playhead.style.left = edX(t) + "px";
+  ED.ui.time.textContent = edFmt(t);
+  // caption preview over the monitor
+  const inKept = ED.edit.ranges.some(([a, b]) => t >= a && t < b);
+  const c = ED.edit.captions_on && inKept ? ED.edit.captions.find(c => t >= c.start && t < c.end) : null;
+  ED.ui.capOverlay.hidden = !c;
+  if (c) ED.ui.capOverlay.textContent = c.text.toUpperCase();
+}
+
+// ----- playback: plays the kept pieces only, skipping the gaps
+function edSeek(t) {
+  const [w0, w1] = ED.info.window;
+  ED.ui.video.currentTime = Math.min(w1, Math.max(w0, t));
+  edPlayhead();
+}
+function edNudge(dt) { edSeek((ED.ui.video.currentTime || 0) + dt); }
+function edTogglePlay() {
+  const v = ED.ui.video;
+  if (!v.paused) { edStop(); return; }
+  const t = v.currentTime, rs = ED.edit.ranges;
+  if (!rs.some(([a, b]) => t >= a && t < b - 0.05)) {
+    const next = rs.find(([a]) => a > t);
+    v.currentTime = next ? next[0] : rs[0][0];
+  }
+  v.play().catch(() => toast("the source video could not play here", "err"));
+  ED.ui.playBtn.textContent = "❚❚ pause";
+  cancelAnimationFrame(ED.raf);
+  ED.raf = requestAnimationFrame(edTick);
+}
+function edStop() {
+  cancelAnimationFrame(ED.raf);
+  if (ED.ui) { ED.ui.video.pause(); ED.ui.playBtn.textContent = "▶ play"; }
+}
+function edTick() {
+  if (!ED.open) return;
+  const v = ED.ui.video, t = v.currentTime, rs = ED.edit.ranges;
+  const cur = rs.findIndex(([a, b]) => t >= a - 0.02 && t < b);
+  if (cur === -1) {
+    const next = rs.find(([a]) => a > t);
+    if (next) v.currentTime = next[0]; else { edStop(); v.currentTime = rs[rs.length - 1][1]; }
+  }
+  edPlayhead();
+  if (!v.paused) ED.raf = requestAnimationFrame(edTick);
+  else ED.ui.playBtn.textContent = "▶ play";
+}
+
+// ----- edits
+function edSplit() {
+  const t = ED.ui.video.currentTime, min = ED.info.limits.min_piece;
+  const i = ED.edit.ranges.findIndex(([a, b]) => t - a >= min && b - t >= min);
+  if (i === -1) { toast(`move the playhead inside a piece, at least ${min} s from its ends`, "info"); return; }
+  edChange();
+  const [a, b] = ED.edit.ranges[i];
+  ED.edit.ranges.splice(i, 1, [a, +t.toFixed(3)], [+t.toFixed(3), b]);
+  ED.sel = i + 1;
+  edRender();
+}
+function edDelete() {
+  if (ED.sel === null || !ED.edit.ranges[ED.sel]) return;
+  if (ED.edit.ranges.length === 1) { toast("a clip needs at least one piece", "info"); return; }
+  edChange();
+  ED.edit.ranges.splice(ED.sel, 1);
+  ED.sel = Math.min(ED.sel, ED.edit.ranges.length - 1);
+  edRender();
+}
+function edAddPiece() {
+  const t = ED.ui.video.currentTime, rs = ED.edit.ranges, min = ED.info.limits.min_piece;
+  if (rs.some(([a, b]) => t >= a && t < b)) { toast("the playhead is inside a piece: move it to a gap", "info"); return; }
+  const next = rs.find(([a]) => a > t);
+  const end = Math.min(t + 2, next ? next[0] : ED.info.window[1]);
+  if (end - t < min) { toast("not enough room here for a new piece", "info"); return; }
+  edChange();
+  const i = next ? rs.indexOf(next) : rs.length;
+  rs.splice(i, 0, [+t.toFixed(3), +end.toFixed(3)]);
+  ED.sel = i;
+  edRender();
+}
+function edSetPiece(i, a, b) {      // clamp to neighbours, window and minimum length
+  const rs = ED.edit.ranges, min = ED.info.limits.min_piece;
+  const lo = i > 0 ? rs[i - 1][1] : ED.info.window[0];
+  const hi = i < rs.length - 1 ? rs[i + 1][0] : ED.info.window[1];
+  a = Math.max(lo, Math.min(a, b - min));
+  b = Math.min(hi, Math.max(b, a + min));
+  rs[i] = [+a.toFixed(3), +b.toFixed(3)];
+}
+
+async function edSave() {
+  const total = edTotal();
+  if (total > ED.info.limits.max_total) { toast(`the edit is ${total.toFixed(0)} s; the limit is ${ED.info.limits.max_total} s`, "err"); return; }
+  const jobId = ED.jobId, clipId = ED.clipId, body = edClone(ED.edit);
+  try {
+    await api(`/api/jobs/${encodeURIComponent(jobId)}/clips/${clipId}/edit`,
+              {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  } catch (err) { toast("could not render: " + errText(err), "err"); return; }
+  DRAFTS.delete(edKey(jobId, clipId));
+  ED.dirty = false;
+  edClose();
+  toast(`rendering edited clip ${clipId}…`, "info");
+  refresh();
+}
+async function edReset() {
+  const jobId = ED.jobId, clipId = ED.clipId;
+  try {
+    await api(`/api/jobs/${encodeURIComponent(jobId)}/clips/${clipId}/edit/reset`, {method: "POST"});
+  } catch (err) { toast("reset failed: " + errText(err), "err"); return; }
+  DRAFTS.delete(edKey(jobId, clipId));
+  ED.dirty = false;
+  edClose();
+  toast(`clip ${clipId} is back to the automatic cut`, "ok");
+  refresh();
+}
+
+// ----- wiring (once)
+function edWire() {
+  const u = ED.ui;
+  $("#editor").addEventListener("click", e => {
+    const b = e.target.closest("button[data-ed]");
+    if (!b) return;
+    const act = b.dataset.ed;
+    if (act === "close") edClose();
+    else if (act === "save") edSave();
+    else if (act === "reset") edReset();
+    else if (act === "play") edTogglePlay();
+    else if (act === "split") edSplit();
+    else if (act === "delete") edDelete();
+    else if (act === "add") edAddPiece();
+    else if (act === "undo") edUndo();
+    if (e.detail > 0) b.blur();
+  });
+  u.zoom.addEventListener("input", () => {
+    const t = u.video.currentTime, px = edX(t) - u.scroller.scrollLeft;
+    ED.pps = Number(u.zoom.value);
+    edRender();
+    u.scroller.scrollLeft = Math.max(0, edX(t) - px);     // keep the playhead in place
+  });
+  u.video.addEventListener("seeked", edPlayhead);
+  u.video.addEventListener("pause", () => { u.playBtn.textContent = "▶ play"; });
+
+  // timeline pointer: seek / scrub, select, drag piece edges
+  const timeAt = e => ED.info.window[0] + (e.clientX - u.lanes.getBoundingClientRect().left) / ED.pps;
+  u.lanes.addEventListener("pointerdown", e => {
+    if (e.button !== 0) return;
+    const handle = e.target.closest("[data-handle]");
+    const piece = e.target.closest("[data-piece]");
+    const cap = e.target.closest("[data-cap]");
+    if (handle && piece) {
+      const i = Number(piece.dataset.piece);
+      edChange();
+      ED.sel = i;
+      ED.drag = {kind: "edge", i, side: handle.dataset.handle};
+    } else if (piece) {
+      ED.sel = Number(piece.dataset.piece);
+      ED.drag = {kind: "seek"};
+      edSeek(timeAt(e));
+    } else if (cap) {
+      ED.cap = Number(cap.dataset.cap);
+      ED.drag = null;
+      edRender();
+      u.capText.focus();
+      return;
+    } else {
+      ED.drag = {kind: "seek"};
+      edSeek(timeAt(e));
+    }
+    u.lanes.setPointerCapture(e.pointerId);
+    edRender();
+    e.preventDefault();
+  });
+  u.lanes.addEventListener("pointermove", e => {
+    if (!ED.drag) return;
+    let t = timeAt(e);
+    if (ED.drag.kind === "seek") { edSeek(t); return; }
+    const ph = u.video.currentTime;
+    if (Math.abs((t - ph) * ED.pps) < 6) t = ph;               // snap to the playhead
+    const [a, b] = ED.edit.ranges[ED.drag.i];
+    if (ED.drag.side === "l") edSetPiece(ED.drag.i, t, b); else edSetPiece(ED.drag.i, a, t);
+    edRender();
+    edSeek(ED.drag.side === "l" ? ED.edit.ranges[ED.drag.i][0] : ED.edit.ranges[ED.drag.i][1]);
+  });
+  const endDrag = () => { ED.drag = null; };
+  u.lanes.addEventListener("pointerup", endDrag);
+  u.lanes.addEventListener("pointercancel", endDrag);
+
+  // inspector fields
+  const num = el => { const v = Number(el.value); return el.value !== "" && Number.isFinite(v) ? v : null; };
+  for (const el of [u.pieceStart, u.pieceEnd]) {
+    el.addEventListener("change", () => {
+      const r = ED.edit.ranges[ED.sel];
+      const a = num(u.pieceStart), b = num(u.pieceEnd);
+      if (!r || a === null || b === null) { edInspector(); return; }
+      edChange();
+      edSetPiece(ED.sel, a, b);
+      edRender();
+    });
+  }
+  let capUndoTaken = false;
+  u.capText.addEventListener("focus", () => { capUndoTaken = false; });
+  u.capText.addEventListener("input", () => {
+    const c = ED.cap === null ? null : ED.edit.captions[ED.cap];
+    if (!c) return;
+    if (!capUndoTaken) { edChange(); capUndoTaken = true; }
+    c.text = u.capText.value.replace(/\s+/g, " ").slice(0, 120);
+    const block = u.t1.querySelector(`[data-cap="${ED.cap}"]`);
+    if (block) { block.textContent = c.text; block.title = c.text; }
+    edPlayhead();
+    edInspector();
+  });
+  u.capsOn.addEventListener("change", () => {
+    edChange();
+    ED.edit.captions_on = u.capsOn.checked;
+    edRender();
+  });
+}
+
+// The editor's own keys; while it is open the review shortcuts are off.
+document.addEventListener("keydown", e => {
+  if (!ED.open || e.defaultPrevented || e.isComposing) return;
+  const t = e.target;
+  const typing = t.closest && t.closest("input, textarea, select, [contenteditable]");
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "z") {
+    if (typing) return;                       // the field's own undo
+    e.preventDefault();
+    edUndo();
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  const s = EDIT_KEYMAP.get(key);
+  if (!s || (e.repeat && !s.repeat)) return;
+  if (typing && key !== "Escape") return;
+  if (key === " " && t.closest && t.closest("button")) return;
+  e.preventDefault();
+  s.run(e);
+});
+
+// ---------- style library (F65) ----------
+const STYLE_FEATURES = {      // measured feature -> [label, unit, decimals]
+  duration_sec: ["length", "s", 0], cuts_per_min: ["cuts per minute", "", 1],
+  first_speech_sec: ["first words at", "s", 1], words_per_sec: ["words per second", "", 1],
+  speech_ratio: ["talking time", "%", 0], loudness_lufs: ["loudness", "LUFS", 0],
+  face_y: ["face height (0 top, 1 bottom)", "", 2],
+};
+// Reference shorts per video type are measured on the server (the video is
+// not kept); each type's profile becomes guidance for new edits. Once the
+// library exists, every upload asks which type the video is.
+const STY = {started: false, cats: [], open: false, sel: null, timer: null, prompt: null};
+
+async function styLoad() {
+  try {
+    const r = await api("/api/styles");
+    STY.started = r.started;
+    STY.cats = r.categories;
+  } catch (_) { /* keep the last list; uploads then skip the question */ }
+}
+
+// ----- "what kind of video is this?" on upload
+function askVideoType(files) {
+  return new Promise(resolve => {
+    const pick = cat => { $("#typeprompt").hidden = true; STY.prompt = null; resolve(cat); };
+    const names = files.length === 1 ? files[0].name : `${files.length} videos`;
+    const btns = STY.cats.map(c => h("button", {type: "button", class: "typebtn", "data-type": c.id},
+      h("b", {text: c.label}),
+      h("span", {text: c.refs ? `${c.refs} reference${c.refs === 1 ? "" : "s"}` : "no references yet"})));
+    const none = h("button", {type: "button", "data-type": "", text: "no type"});
+    const cancel = h("button", {type: "button", "data-type": "-cancel", text: "cancel upload"});
+    const box = $("#typeprompt");
+    box.replaceChildren(h("div", {class: "tp-card"},
+      h("h2", {text: "What kind of video is this?"}),
+      h("p", {class: "tp-sub", text: `${names}: ClipForge edits it toward the style of that type's best references.`}),
+      h("div", {class: "tp-grid"}, ...btns),
+      h("div", {class: "tp-foot"}, none, cancel)));
+    box.hidden = false;
+    STY.prompt = {pick};
+    box.onclick = e => {
+      const b = e.target.closest("button[data-type]");
+      if (!b) return;
+      const t = b.dataset.type;
+      pick(t === "-cancel" ? undefined : t || null);
+    };
+    const first = box.querySelector(".typebtn");
+    if (first) first.focus();
+  });
+}
+
+// ----- the library panel
+async function styOpen(cat) {
+  await styLoad();
+  STY.open = true;
+  STY.sel = cat || STY.sel || (STY.cats[0] && STY.cats[0].id);
+  $("#styles").hidden = false;
+  document.body.classList.add("editing");
+  styRender();
+}
+function styClose() {
+  STY.open = false;
+  clearTimeout(STY.timer);
+  $("#styles").hidden = true;
+  document.body.classList.remove("editing");
+}
+
+async function styRender() {
+  if (!STY.open) return;
+  clearTimeout(STY.timer);
+  let d = null;
+  try { d = await api(`/api/styles/${encodeURIComponent(STY.sel)}`); }
+  catch (err) { toast("style library: " + errText(err), "err"); }
+  const nav = h("nav", {class: "st-nav"}, ...STY.cats.map(c =>
+    h("button", {type: "button", "data-cat": c.id, class: c.id === STY.sel ? "on" : ""},
+      h("span", {text: c.label}), h("span", {class: "st-count", text: String(c.refs)}))));
+  const body = h("div", {class: "st-body"});
+  if (d) {
+    const f = (d.profile && d.profile.features) || {};
+    const rows = Object.entries(STYLE_FEATURES).filter(([k]) => f[k]).map(([k, [label, unit, dp]]) => {
+      const v = f[k], fmt = x => x.toFixed(dp) + (unit ? " " + unit : "");
+      return h("tr", {}, h("td", {text: label}), h("td", {text: fmt(v.median)}),
+               h("td", {text: v.low === v.high ? "" : `${fmt(v.low)} – ${fmt(v.high)}`}));
+    });
+    const file = h("input", {type: "file", accept: ACCEPTED_EXT.join(","), "data-stf": "file", "aria-label": "reference video"});
+    const views = h("input", {type: "text", inputmode: "numeric", placeholder: "views (optional)", "data-stf": "views"});
+    const likes = h("input", {type: "text", inputmode: "numeric", placeholder: "likes (optional)", "data-stf": "likes"});
+    const title = h("input", {type: "text", maxlength: "80", placeholder: "title or note (optional)", "data-stf": "title"});
+    const status = [];
+    if (d.analyzing) status.push(`analyzing ${d.analyzing} reference${d.analyzing === 1 ? "" : "s"}…`);
+    if (d.failed) status.push(`${d.failed} could not be analyzed (use a finished short under 10 minutes)`);
+    const refs = d.references.map(r => {
+      const x = r.features || {};
+      const bits = [r.views != null ? `${Number(r.views).toLocaleString()} views` : "views unknown",
+                    x.duration_sec != null ? `${Math.round(x.duration_sec)} s` : null,
+                    x.cuts_per_min != null ? `${x.cuts_per_min} cuts/min` : null,
+                    x.words_per_sec != null ? `${x.words_per_sec} words/s` : null,
+                    x.first_speech_sec != null ? `talks at ${x.first_speech_sec} s` : null].filter(Boolean);
+      return h("div", {class: "st-ref"},
+        h("div", {}, h("b", {text: r.title || "untitled reference"}), h("span", {class: "st-meta", text: bits.join(" · ")})),
+        h("button", {type: "button", "data-delref": r.id, text: "remove", title: "remove this reference"}));
+    });
+    body.append(
+      h("h2", {text: d.label}),
+      h("p", {class: "st-sub", text: d.recipe ? `Uses the "${d.recipe}" recipe for clip length, captions and sound.` :
+        "Uses the default recipe."}),
+      h("section", {class: "st-sec"}, h("h3", {text: "Style guide (what new edits aim for)"}),
+        d.text ? h("pre", {class: "st-guide", text: d.text}) :
+          h("p", {class: "st-empty", text: "No references yet. Add 3–10 of the best-performing shorts in this style; " +
+            "the more views you enter, the more a video counts."}),
+        rows.length ? h("table", {class: "st-table"},
+          h("thead", {}, h("tr", {}, h("th", {text: "measured"}), h("th", {text: "typical"}), h("th", {text: "middle half"}))),
+          h("tbody", {}, ...rows)) : null),
+      h("section", {class: "st-sec"}, h("h3", {text: "Add a reference"}),
+        h("p", {class: "st-hint", text: "A finished short you have saved (any game or streamer). It is measured, then deleted: only the numbers stay."}),
+        h("div", {class: "st-form"}, file, views, likes, title,
+          h("button", {type: "button", class: "primary", "data-stadd": "1", text: "analyze & add"})),
+        status.length ? h("p", {class: "st-status", text: status.join(" · ")}) : null),
+      h("section", {class: "st-sec"}, h("h3", {text: `References (${d.references.length})`}),
+        ...(refs.length ? refs : [h("p", {class: "st-empty", text: "None yet."})])));
+    if (d.analyzing) STY.timer = setTimeout(async () => { await styLoad(); styRender(); }, 2500);
+  }
+  $("#styles").replaceChildren(
+    h("div", {class: "ed-head"}, h("h2", {class: "ed-title", text: "Style library"}), h("span", {class: "ed-spacer"}),
+      h("button", {type: "button", "data-stclose": "1", text: "close"})),
+    h("div", {class: "st-main"}, nav, body));
+}
+
+async function styAdd() {
+  const box = $("#styles");
+  const file = box.querySelector("[data-stf=file]").files[0];
+  if (!file) { toast("choose a reference video first", "info"); return; }
+  if (!isVideoName(file.name)) { toast(`${file.name}: not a video file`, "err"); return; }
+  const fd = new FormData();
+  fd.append("file", file);
+  for (const k of ["views", "likes", "title"]) fd.append(k, box.querySelector(`[data-stf=${k}]`).value);
+  const cat = STY.sel;
+  toast(`uploading ${file.name} for analysis…`, "info");
+  try {
+    await api(`/api/styles/${encodeURIComponent(cat)}/refs`, {method: "POST", body: fd});
+  } catch (err) { toast("could not add the reference: " + errText(err), "err"); return; }
+  await styLoad();
+  styRender();
+}
+
+$("#styles").addEventListener("click", async e => {
+  const t = e.target;
+  if (t.closest("[data-stclose]")) { styClose(); return; }
+  const c = t.closest("button[data-cat]");
+  if (c) { STY.sel = c.dataset.cat; styRender(); return; }
+  if (t.closest("[data-stadd]")) { styAdd(); return; }
+  const del = t.closest("button[data-delref]");
+  if (del) {
+    del.disabled = true;
+    try {
+      await api(`/api/styles/${encodeURIComponent(STY.sel)}/refs/${encodeURIComponent(del.dataset.delref)}`, {method: "DELETE"});
+    } catch (err) { toast("could not remove: " + errText(err), "err"); }
+    await styLoad();
+    styRender();
+  }
+});
+$("#stylesbtn").addEventListener("click", () => { styOpen(); });
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape" || e.defaultPrevented) return;
+  if (STY.prompt) { e.preventDefault(); STY.prompt.pick(undefined); }
+  else if (STY.open) { e.preventDefault(); styClose(); }
+});
+styLoad();
 
 setUploadLabel(UPLOAD_LABEL, false);
 refresh();

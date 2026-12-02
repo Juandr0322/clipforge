@@ -97,7 +97,17 @@ def _ass_time(t: float) -> str:
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
-def to_ass(cards: list[CaptionCard], style: CaptionStyle | None = None) -> str:
+# F57: campaign ad disclosure, small boxed label below the platforms' top bar
+DISCLOSURE_MARGIN_V = 140
+DISCLOSURE_FONT_SIZE = 40
+
+
+def to_ass(cards: list[CaptionCard], style: CaptionStyle | None = None,
+           disclosure: tuple[str, float] | None = None) -> str:
+    """ASS captions. `disclosure` (F57) is (sanitised text, seconds): drawn
+    top-left for the whole clip. It lives in this file, not the overlay
+    file, because every render attempt (plain and fallback cuts included)
+    burns this file in, so a campaign clip never loses its ad label."""
     st = style or CaptionStyle()
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -109,7 +119,7 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Cap,{st.font},{st.font_size},{st.primary_color},&H000000FF,{st.outline_color},&H80000000,{-1 if st.bold else 0},0,0,0,100,100,0,0,1,{st.outline},{st.shadow},2,60,60,{st.margin_v},1
-
+{_DISC_STYLE.format(font=st.font) if disclosure else ""}
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
@@ -118,7 +128,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         text = c.text.replace("\\", "").replace("{", "(").replace("}", ")")
         lines.append(f"Dialogue: 0,{_ass_time(c.start)},{_ass_time(c.end)},"
                      f"Cap,,0,0,0,,{text.upper()}")
+    if disclosure:
+        text, dur = disclosure
+        text = text.replace("\\", "").replace("{", "(").replace("}", ")")
+        lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(dur)},"
+                     f"Disc,,0,0,0,,{text}")
     return header + "\n".join(lines) + "\n"
+
+
+_DISC_STYLE = ("Style: Disc,{font}," + str(DISCLOSURE_FONT_SIZE) +
+               ",&H00FFFFFF,&H000000FF,&H00000000,&HA0000000,-1,0,0,0,100,"
+               "100,0,0,3,10,0,7,50,50," + str(DISCLOSURE_MARGIN_V) + ",1\n")
 
 
 def parse_ass_times(ass_text: str) -> list[tuple[float, float, str]]:

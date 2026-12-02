@@ -7,12 +7,19 @@ Usage:
     python -m clipforge.cli bench init|run|report [--bench-dir DIR] [--only NAME ...]
     python -m clipforge.cli audio check|add ...
     python -m clipforge.cli layout init|check|preview --creator NAME ...
+    python -m clipforge.cli campaigns init|list|check
+    python -m clipforge.cli record <channel> --campaign ID [--segment 5m]
+    python -m clipforge.cli fetch <vod url> --campaign ID [--from --to]
+    python -m clipforge.cli gate report
+    python -m clipforge.cli doctor --campaign ID --channel NAME
+    python -m clipforge.cli pipeline <job_id> --campaign ID
 """
 import argparse
 import datetime
 import errno
 import functools
 import json
+import os
 import re
 import shutil
 import socket
@@ -25,6 +32,24 @@ from clipforge.ingest.ingest import IngestError, ingest
 from clipforge.settings import load_env
 
 DEFAULT_WS = Path.home() / "clipforge-workspace"
+DEFAULT_PORT = 8100
+PORT_ENV = "CLIPFORGE_PORT"
+HOST_ENV = "CLIPFORGE_HOST"
+
+
+def serve_port() -> int | str:
+    """--port default: $CLIPFORGE_PORT (from env or .env), else 8100.
+
+    Unlike other env settings (docs/LESSONS.md: junk counts as unset), a junk
+    port is an error sentence: silently falling back to 8100 would start the
+    server somewhere the user did not ask for.
+    """
+    raw = (os.environ.get(PORT_ENV) or "").strip()
+    if not raw:
+        return DEFAULT_PORT
+    if not raw.isdigit() or not 1 <= int(raw) <= 65535:
+        return f"{PORT_ENV} must be a port number from 1 to 65535"
+    return int(raw)
 
 FFMPEG_FIX = ("Windows: winget install Gyan.FFmpeg, then open a new terminal; "
               "macOS: brew install ffmpeg; Linux: sudo apt install ffmpeg")
@@ -200,11 +225,19 @@ def main() -> int:
     pp = sub.add_parser("pipeline", help="Run ALL remaining stages on a job")
     pp.add_argument("job_id")
     pp.add_argument("--workspace", default=str(DEFAULT_WS))
+    pp.add_argument("--campaign", default=None,
+                    help="campaigns.json id this job is for (or "
+                         "CLIPFORGE_CAMPAIGN)")
 
     pv = sub.add_parser("serve", help="Start the ClipForge web app")
     pv.add_argument("--workspace", default=str(DEFAULT_WS))
-    pv.add_argument("--host", default="127.0.0.1")
-    pv.add_argument("--port", type=int, default=8000)
+    pv.add_argument("--host", default=None,
+                    help=f"address to listen on (default: ${HOST_ENV}, "
+                         "else 127.0.0.1)")
+    pv.add_argument("--port", type=int, default=None,
+                    help=f"port to listen on (default: ${PORT_ENV}, else "
+                         f"{DEFAULT_PORT}); a busy port is an error, never "
+                         "swapped for another")
 
     ps = sub.add_parser("status", help="Show a job's manifest")
     ps.add_argument("job_id")
@@ -242,6 +275,45 @@ def main() -> int:
                     help="Comma-separated: all, tiktok, reels, shorts, x, "
                          "facebook (default: all)")
     aa.add_argument("--library", default=None)
+
+    pc = sub.add_parser("campaigns", help="The paid clipping campaigns you "
+                        "joined (campaigns.json, also the capture allowlist)")
+    pc.add_argument("action", choices=["init", "list", "check"])
+    pc.add_argument("--workspace", default=str(DEFAULT_WS))
+
+    pr = sub.add_parser("record", help="Record a live stream of a campaign "
+                        "channel and turn it into jobs while it records")
+    pr.add_argument("channel")
+    pr.add_argument("--campaign", required=True)
+    pr.add_argument("--segment", default="5m",
+                    help="job length, e.g. 5m or 300 (default 5m)")
+    pr.add_argument("--overlap", type=float, default=20.0,
+                    help="seconds each job repeats from the one before")
+    pr.add_argument("--no-pipeline", action="store_true",
+                    help="only ingest the segments; run the pipeline later")
+    pr.add_argument("--creator", default=None,
+                    help="layout to use (default: the channel name)")
+    pr.add_argument("--workspace", default=str(DEFAULT_WS))
+    pf = sub.add_parser("fetch", help="Fetch a VOD (or a range of it) of a "
+                        "campaign channel as a job")
+    pf.add_argument("url")
+    pf.add_argument("--campaign", required=True)
+    pf.add_argument("--from", dest="start", default=None,
+                    help="start time, e.g. 1:10:00")
+    pf.add_argument("--to", dest="end", default=None,
+                    help="end time, e.g. 1:40:00")
+    pf.add_argument("--no-pipeline", action="store_true")
+    pf.add_argument("--creator", default=None)
+    pf.add_argument("--workspace", default=str(DEFAULT_WS))
+
+    pd = sub.add_parser("doctor", help="Pre-flight check before recording")
+    pd.add_argument("--campaign", default=None)
+    pd.add_argument("--channel", default=None)
+    pd.add_argument("--workspace", default=str(DEFAULT_WS))
+
+    pg = sub.add_parser("gate", help="Quality gate log (F59)")
+    pg.add_argument("action", choices=["report"])
+    pg.add_argument("--workspace", default=str(DEFAULT_WS))
 
     pl = sub.add_parser("layout", help="Per-creator stacked layout "
                         "(facecam over gameplay)")
@@ -416,17 +488,39 @@ def main() -> int:
         if problem:
             print(f"PIPELINE FAILED: {problem}", file=sys.stderr)
             return 2
+        from clipforge.campaigns import (
+            CAMPAIGN_FILE_BAD, CampaignError, CampaignRefused, is_safe_id,
+        )
+        cfg = PipelineConfig()
+        if args.campaign is not None:
+            if not is_safe_id(args.campaign.strip().lower()):
+                print("PIPELINE FAILED: campaign ids are lowercase letters, "
+                      "digits, '-' or '_'", file=sys.stderr)
+                return 2
+            cfg.campaign = args.campaign.strip().lower()
         try:
-            m = run_pipeline(Path(args.workspace) / args.job_id,
-                             PipelineConfig())
+            m = run_pipeline(Path(args.workspace) / args.job_id, cfg)
         except RecipeError:
             print("PIPELINE FAILED: the recipe could not be loaded "
                   "(details above)", file=sys.stderr)
+            return 2
+        except CampaignError:
+            print(f"PIPELINE FAILED: {CAMPAIGN_FILE_BAD}", file=sys.stderr)
+            return 2
+        except CampaignRefused as e:
+            print(f"PIPELINE FAILED: {e}", file=sys.stderr)
             return 2
         print(f"job {m.job_id} -> {m.stage.value}")
         return 0
 
     if args.cmd == "serve":
+        if args.port is None:
+            args.port = serve_port()
+            if isinstance(args.port, str):
+                print(f"SERVE FAILED: {args.port}", file=sys.stderr)
+                return 2
+        args.host = (args.host or (os.environ.get(HOST_ENV) or "").strip()
+                     or "127.0.0.1")
         problem = port_problem(args.host, args.port)
         if problem:
             print(problem, file=sys.stderr)
@@ -459,6 +553,25 @@ def main() -> int:
         return audio_command(args)
     if args.cmd == "layout":
         return layout_command(args)
+    if args.cmd == "campaigns":
+        return campaigns_command(args)
+    if args.cmd in ("record", "fetch"):
+        return capture_command(args)
+    if args.cmd == "doctor":
+        from clipforge.doctor import FAIL, run_doctor
+        results = run_doctor(Path(args.workspace),
+                             (args.campaign or "").strip().lower() or None,
+                             args.channel)
+        for r in results:
+            print(r.line())
+        bad = sum(r.status == FAIL for r in results)
+        print("ready to record" if not bad else f"{bad} problem(s) to fix "
+              "before recording")
+        return 1 if bad else 0
+    if args.cmd == "gate":
+        from clipforge.quality.gate import gate_report
+        print(gate_report(Path(args.workspace)))
+        return 0
     if args.cmd == "bench":
         return run_bench_command(args)
     return 2
@@ -495,6 +608,156 @@ def audio_command(args) -> int:
     for prob in lib.problems:
         print(f"  problem: {prob}")
     return 1 if lib.problems else 0
+
+
+def _segment_seconds(text: str):
+    t = (text or "").strip().lower()
+    mult = 60 if t.endswith("m") else 1
+    t = t[:-1] if t[-1:] in ("m", "s") else t
+    try:
+        v = float(t) * mult
+    except ValueError:
+        return None
+    return v if 30 <= v <= 3600 else None
+
+
+def capture_command(args) -> int:
+    """`clipforge record` and `clipforge fetch` (F58)."""
+    from clipforge.campaigns import (
+        CAMPAIGN_FILE_BAD, CampaignError, CampaignRefused, get_campaign,
+        is_safe_id,
+    )
+    from clipforge.capture import (
+        CaptureError, CaptureSession, PipelineWorker, fetch_vod, get_fetcher,
+        parse_time,
+    )
+    from clipforge.layout import is_safe_slug
+    tag = "RECORD" if args.cmd == "record" else "FETCH"
+    ws = Path(args.workspace)
+    cid = args.campaign.strip().lower()
+    if not is_safe_id(cid):
+        print(f"{tag} FAILED: campaign ids are lowercase letters, digits, "
+              "'-' or '_'", file=sys.stderr)
+        return 2
+    problem = ffmpeg_problem()
+    if problem:
+        print(f"{tag} FAILED: {problem}", file=sys.stderr)
+        return 2
+    try:
+        campaign = get_campaign(ws, cid)
+    except CampaignError:
+        print(f"{tag} FAILED: {CAMPAIGN_FILE_BAD}", file=sys.stderr)
+        return 2
+    except CampaignRefused as e:
+        print(f"{tag} FAILED: {e}", file=sys.stderr)
+        return 2
+    creator = (args.creator or "").strip().lower() or None
+    if creator is not None and not is_safe_slug(creator):
+        print(f"{tag} FAILED: creator names are lowercase letters, digits, "
+              "'-' or '_'", file=sys.stderr)
+        return 2
+
+    worker = None
+    if not args.no_pipeline:
+        from clipforge.pipeline import PipelineConfig, run_pipeline
+
+        def run(job_dir, _creator=creator):
+            cfg = PipelineConfig()
+            cfg.campaign = campaign.id
+            # job ids are <channel>-<date>-<time>-sNNN or
+            # <channel>-vod-<date>-<time>: the channel is the default creator
+            cfg.creator = _creator or "-".join(job_dir.name.split("-")[:-3])
+            run_pipeline(job_dir, cfg, progress=lambda s: None)
+            print(f"[record] {job_dir.name}: clips ready for review")
+        worker = PipelineWorker(run)
+    fetcher = get_fetcher()
+    try:
+        if args.cmd == "fetch":
+            start = parse_time(args.start) if args.start else None
+            end = parse_time(args.end) if args.end else None
+            if (args.start and start is None) or (args.end and end is None):
+                print(f"{tag} FAILED: times look like 1:10:00 or 4200",
+                      file=sys.stderr)
+                return 2
+            job_dir = fetch_vod(ws, campaign, args.url, fetcher, start, end)
+            print(f"fetched -> job {job_dir.name}")
+            if worker is not None:
+                worker.add(job_dir)
+            return 0
+        seg = _segment_seconds(args.segment)
+        if seg is None:
+            print(f"{tag} FAILED: --segment must be 30 s to 60 min (e.g. 5m)",
+                  file=sys.stderr)
+            return 2
+        if not 0 <= args.overlap < seg / 2:
+            print(f"{tag} FAILED: --overlap must be under half the segment",
+                  file=sys.stderr)
+            return 2
+        session = CaptureSession(
+            ws, campaign, args.channel, fetcher, segment_sec=seg,
+            overlap_sec=args.overlap,
+            on_job=worker.add if worker is not None else None)
+        print(f"recording {session.url} for campaign {campaign.id} into "
+              f"{session.dir} (Ctrl+C to stop)")
+        session.run()
+        print(f"recorded {len(session.segments)} segment(s), "
+              f"{len(session.gaps)} gap(s)")
+        return 0
+    except CampaignRefused as e:
+        print(f"{tag} FAILED: {e}", file=sys.stderr)
+        return 2
+    except CaptureError as e:
+        print(f"{tag} FAILED: {e}", file=sys.stderr)
+        return 1
+    finally:
+        if worker is not None:
+            worker.close()
+
+
+def campaigns_command(args) -> int:
+    from clipforge.campaigns import (
+        CampaignError, campaigns_path, load_campaigns, template,
+    )
+    ws = Path(args.workspace)
+    path = campaigns_path(ws)
+    if args.action == "init":
+        if path.exists():
+            print(f"{path} already exists; left it as it is.")
+            return 0
+        ws.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(template(), indent=2) + "\n",
+                        encoding="utf-8", newline="\n")
+        print(f"Wrote {path} with one example campaign. Replace it with the "
+              "campaigns you joined, then run `clipforge campaigns check`.")
+        return 0
+    if not path.exists():
+        print(f"No campaigns file at {path}; run `clipforge campaigns init`.")
+        return 1 if args.action == "check" else 0
+    try:
+        camps = load_campaigns(ws)
+    except CampaignError as e:
+        print(f"CAMPAIGNS FAILED: {e}", file=sys.stderr)
+        return 1
+    if args.action == "check":
+        bad = 0
+        for c in camps:
+            problems = c.problems()
+            bad += bool(problems)
+            print(f"{c.id}: " + ("; ".join(problems) if problems else "open"))
+        print(f"{len(camps)} campaign(s), {len(camps) - bad} open")
+        return 0
+    if not camps:
+        print("No campaigns yet.")
+        return 0
+    print(f"{'id':<22}{'platform':<9}{'channels':<24}{'$/1k':>6}{'cap':>7}"
+          f"{'budget':>9}  {'length':<9}{'expires':<12}status")
+    for c in camps:
+        status = "; ".join(c.problems()) or "open"
+        print(f"{c.id:<22}{c.platform:<9}{','.join(c.channels)[:23]:<24}"
+              f"{c.rate_per_1k:>6.2f}{c.cap_per_clip:>7.0f}"
+              f"{c.budget_left:>9.0f}  "
+              f"{f'{c.min_sec:g}-{c.max_sec:g}s':<9}{c.expires:<12}{status}")
+    return 0
 
 
 def layout_command(args) -> int:

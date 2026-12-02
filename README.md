@@ -51,9 +51,28 @@ automatically (real environment variables win). `.env` is git-ignored.
 
 ## Run the web app (recommended)
 
+Double-click `start.bat` (Windows), run `.\start-clipforge.ps1`
+(Windows PowerShell), or run `./start.sh` (WSL, Linux, macOS). The first run
+sets up `.venv` and installs requirements; every run starts the server and
+opens http://localhost:8100 in your browser. Close the window (or Ctrl+C) to
+stop.
+
+The port comes from `CLIPFORGE_PORT` (environment, then `.env`), default
+8100. `start.bat` and `start.sh` also take it as an argument:
+`start.bat 8101`. If the port is taken, ClipForge says which port and exits;
+it never quietly picks another one. `start-clipforge.ps1` also names the
+program holding the port. Set `CLIPFORGE_NO_BROWSER=1` to skip opening the
+browser. The server listens on 127.0.0.1 only (there is no login), and the
+workspace is `~/clipforge-workspace`.
+
+`start-all.ps1` opens JuanCode and ClipForge, each in its own PowerShell
+window, and reports when both answer (ClipForge on http://127.0.0.1:8100/).
+
+Or by hand:
+
 ```bash
-python -m clipforge.cli serve
-# open http://localhost:8000 — upload a video, wait, review clips
+python -m clipforge.cli serve            # --port / --host override .env
+# open http://localhost:8100 — upload a video, wait, review clips
 ```
 
 The review site is built for getting through a batch fast:

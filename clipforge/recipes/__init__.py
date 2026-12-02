@@ -20,6 +20,7 @@ from clipforge.review.store import replace_with_retry
 RECIPES_DIR = Path(__file__).parent / "files"
 RECORD_NAME = "recipe.json"
 DEFAULT_RECIPE = "talk"
+_GATE_KEYS = ("max_strikes", "required", "ignored", "thresholds")
 LAYOUTS = ("face", "stacked")
 _FLAG_WORDS = TRUE_WORDS | FALSE_WORDS
 # (key, env var, lower bound, upper bound) for the dB settings
@@ -43,6 +44,7 @@ class Recipe:
     captions: bool
     audio: dict | None = None   # validated overrides of the F48 audio settings
     layout: str = "face"        # F56: "face" (tracked crop) or "stacked"
+    gate: dict | None = None    # F59: max_strikes, required, ignored, thresholds
 
     def audio_config(self) -> AudioLayerConfig | None:
         """Audio settings: env var if set, else the recipe value, else the default.
@@ -151,6 +153,48 @@ def _audio(path: Path, data) -> dict:
     return out
 
 
+def _gate(path: Path, raw) -> dict:
+    """The F59 gate section: every error names file and field."""
+    from clipforge.quality.gate import SOFT_CHECKS, HARD_CHECKS
+    if not isinstance(raw, dict):
+        _fail(path, "gate", "must be an object")
+    for k in raw:
+        if k not in _GATE_KEYS:
+            _fail(path, f"gate.{k}", "is not a gate setting")
+    out: dict = {}
+    if "max_strikes" in raw:
+        v = raw["max_strikes"]
+        if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 8:
+            _fail(path, "gate.max_strikes", "must be a whole number 1 to 8")
+        out["max_strikes"] = v
+    for key, allowed in (("required", SOFT_CHECKS),
+                         ("ignored", SOFT_CHECKS + HARD_CHECKS)):
+        if key in raw:
+            v = raw[key]
+            if not isinstance(v, list) or any(x not in allowed for x in v):
+                _fail(path, f"gate.{key}",
+                      f"must be a list of: {', '.join(allowed)}")
+            out[key] = list(v)
+    if set(out.get("required", ())) & set(out.get("ignored", ())):
+        _fail(path, "gate.ignored", "names a check that is also required")
+    if "thresholds" in raw:
+        t = raw["thresholds"]
+        if not isinstance(t, dict):
+            _fail(path, "gate.thresholds", "must be an object")
+        out["thresholds"] = {}
+        for k, v in t.items():
+            if k not in ("speech_first_3s", "words_per_sec", "loudness_peak",
+                         "hook_score"):
+                _fail(path, f"gate.thresholds.{k}", "is not a check with a "
+                      "threshold")
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or \
+                    not math.isfinite(v) or v < 0:
+                _fail(path, f"gate.thresholds.{k}",
+                      "must be a number 0 or more")
+            out["thresholds"][k] = v
+    return out
+
+
 def load_recipe_file(path: Path) -> Recipe:
     path = Path(path)
     try:
@@ -176,11 +220,12 @@ def load_recipe_file(path: Path) -> Recipe:
     layout = data.get("layout", "face")
     if layout not in LAYOUTS:
         _fail(path, "layout", f"must be one of: {', '.join(LAYOUTS)}")
+    gate = _gate(path, data["gate"]) if "gate" in data else None
     return Recipe(name=name, version=version,
                   description=_text(path, data, "description"),
                   min_score=min_score, max_candidates=max_cand,
                   captions=_bool(path, data, "captions"), audio=audio,
-                  layout=layout)
+                  layout=layout, gate=gate)
 
 
 def recipe_names(directory: Path | None = None) -> list[str]:
