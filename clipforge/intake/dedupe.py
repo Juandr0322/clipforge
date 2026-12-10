@@ -1,11 +1,17 @@
 """
 SHA-256 dedupe index for intake (F67).
 
-workspace/intake_index.json maps the sha256 of every ingested source file to
-its job id (and, for YouTube, "youtube:<video id>" to the job id, so a
-re-run does not even download again). It is read and written under
-review.store.job_lock (keyed on the index file), through a unique temp file
-and os.replace, so two intakes in one process never lose an entry.
+workspace/intake_index.json maps "<campaign id>:<sha256>" of every ingested
+source file to its job id (and, for YouTube, "<campaign id>:youtube:<video
+id>", so a re-run does not even download again). Dedupe is per campaign: a
+file already taken for campaign A still makes a job for campaign B, with B's
+campaign.json, because the two campaigns pay and route differently.
+
+The index is read and written under review.store.job_lock (keyed on the
+index file), through a unique temp file and os.replace, so two intakes in
+one process never lose an entry. That lock is in-process only, like every
+other job_lock user: the CLI and the server must not run intake on the same
+workspace at the same time.
 """
 from __future__ import annotations
 
@@ -23,8 +29,17 @@ from clipforge.review.store import job_lock, replace_with_retry
 INDEX_FILE = "intake_index.json"
 INDEX_BAD = ("intake_index.json could not be read. Fix or remove it, then "
              "run intake again.")
-_SHA_RE = re.compile(r"[0-9a-f]{64}")
-_ITEM_RE = re.compile(r"youtube:[A-Za-z0-9_-]{11}")
+_CAMPAIGN = r"[a-z0-9][a-z0-9_-]{0,63}"
+_SHA_RE = re.compile(_CAMPAIGN + r":[0-9a-f]{64}")
+_ITEM_RE = re.compile(_CAMPAIGN + r":youtube:[A-Za-z0-9_-]{11}")
+
+
+def sha_key(campaign_id: str, sha: str) -> str:
+    return f"{campaign_id}:{sha}"
+
+
+def youtube_key(campaign_id: str, video_id: str) -> str:
+    return f"{campaign_id}:youtube:{video_id}"
 
 
 def sha256_file(path: Path, chunk: int = 1 << 20) -> str:
@@ -100,4 +115,5 @@ def existing_job(workspace: Path, index: dict, part: str,
 
 
 __all__ = ["INDEX_BAD", "INDEX_FILE", "existing_job", "index_lock",
-           "index_path", "load_index", "save_index", "sha256_file"]
+           "index_path", "load_index", "save_index", "sha256_file",
+           "sha_key", "youtube_key"]

@@ -23,8 +23,9 @@ import pytest
 from clipforge.campaigns import CampaignRefused, load_campaigns
 from clipforge.capture import FORBIDDEN_OPTIONS
 from clipforge.intake import (
-    DUPLICATE, DUPLICATE_ITEM, INGEST_FAILED, NOT_LISTED, NOT_OWNER,
-    PROVENANCE_FILE, intake_source, read_provenance,
+    DUPLICATE, DUPLICATE_ITEM, INGEST_FAILED, LIVE_VIDEO, NOT_LISTED,
+    NOT_OWNER, PROVENANCE_FILE, IntakeResult, _Run, _take_zip, intake_source,
+    read_provenance,
 )
 from clipforge.intake.adapters import (
     DOWNLOAD_FAILED, TOO_LARGE, DropboxSharedFolder, IntakeError,
@@ -60,11 +61,14 @@ def no_network(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", refuse)
     monkeypatch.setattr(socket.socket, "connect_ex", refuse)
     monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
 
 
 def test_socket_guard_is_active():
     with pytest.raises(AssertionError):
         socket.create_connection(("127.0.0.1", 9))
+    with pytest.raises(AssertionError):
+        socket.getaddrinfo("www.dropbox.com", 443)
     s = socket.socket()
     try:
         with pytest.raises(AssertionError):
@@ -334,9 +338,9 @@ def test_copy_member_stops_past_the_cap(tmp_path):
         def open(self, info):
             return io.BytesIO(b"w" * 5000)
     out = tmp_path / "m.mp4"
-    assert _copy_member(Z(), None, out, 1000) is False
+    assert _copy_member(Z(), None, out, 1000) is None
     assert not out.exists()
-    assert _copy_member(Z(), None, out, 5000) is True
+    assert _copy_member(Z(), None, out, 5000) == 5000
     assert out.stat().st_size == 5000
 
 
@@ -379,7 +383,8 @@ def test_same_bytes_from_two_sources_make_one_job(tmp_path):
     assert len(ing.calls) == 1 and len(_jobs(tmp_path)) == 1
     idx = load_index(tmp_path)
     assert list(idx["sha256"].values()) == r1.jobs
-    assert idx["items"] == {f"youtube:{VID}": r1.jobs[0]}
+    assert all(k.startswith("brand-x:") for k in idx["sha256"])
+    assert idx["items"] == {f"brand-x:youtube:{VID}": r1.jobs[0]}
 
 
 def test_rerun_is_a_no_op(tmp_path):
@@ -572,7 +577,7 @@ def test_dropbox_network_error_never_shows_the_link(tmp_path):
         DropboxSharedFolder(transport=httpx.MockTransport(handler)).download(
             LINK, tmp_path, 1000)
     assert SECRET not in str(e.value) and "dropbox.com" not in str(e.value)
-    assert e.value.__cause__ is None and e.value.__suppress_context__
+    assert e.value.__cause__ is None and e.value.__context__ is None
 
 
 @pytest.mark.parametrize("headers", [{"content-length": "5000"}, {}])
@@ -605,18 +610,22 @@ def test_youtube_commands_never_log_in():
         assert not any(a.split("=")[0] in FORBIDDEN_OPTIONS for a in cmd)
         assert "--ignore-config" in cmd and "--no-playlist" in cmd
         assert cmd[-2:] == ["--", YT]
-    assert "--max-filesize" in YouTube.download_command(YT, Path("o"), 1000)
+    dl = YouTube.download_command(YT, Path("o"), 1000)
+    assert "--max-filesize" in dl
+    assert dl[dl.index("--match-filter") + 1] == "!is_live"
+    assert "live_status" in YouTube.owner_command(YT)
 
 
 def test_youtube_owner_and_download_through_runner(tmp_path):
-    run = FakeRun(stdout=f"{VID}\n{CHANNEL_ID}\n@MockChannel\n")
+    run = FakeRun(stdout=f"{VID}\n{CHANNEL_ID}\n@MockChannel\nnot_live\n")
     yt = YouTube(runner=run, finder=lambda name: "/opt/yt-dlp")
     o = yt.owner(YT)
     assert (o.video_id, o.channel_id, o.handle) == (VID, CHANNEL_ID,
                                                     "@MockChannel")
     cmd, kw = run.cmds[0]
     assert cmd[0] == "/opt/yt-dlp" and kw["encoding"] == "utf-8"
-    assert YouTube(runner=FakeRun(stdout="NA\nNA\nNA\n"),
+    assert o.live_status == "not_live"
+    assert YouTube(runner=FakeRun(stdout="NA\nNA\nNA\nNA\n"),
                    finder=lambda n: "x").owner(YT).handle is None
     assert YouTube(runner=FakeRun(code=1), finder=lambda n: "x").owner(YT) \
         is None
@@ -638,3 +647,162 @@ def test_youtube_missing_tool_and_timeout():
     with pytest.raises(IntakeError) as e:
         YouTube(runner=slow, finder=lambda n: "x").owner(YT)
     assert str(e.value) == DOWNLOAD_FAILED
+    assert e.value.__context__ is None       # the command holds the link
+
+
+# ---------------------------------------------------------------- fix round 1
+def test_zip_bomb_member_is_skipped(tmp_path):
+    c = _campaign(tmp_path)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("bomb.mp4", b"\0" * 200_000)       # ratio ~ 1000
+        z.writestr("ok.mp4", bytes(range(256)) * 4)
+    r = intake_source(tmp_path, c, LINK, _mock(dropbox_payload=buf.getvalue()),
+                      today=TODAY, ingest_fn=FakeIngest())
+    assert len(r.jobs) == 1 and r.skipped == {"compression_ratio": 1}
+
+
+def test_total_extracted_bytes_are_capped(tmp_path):
+    c = _campaign(tmp_path)
+    zp = tmp_path / "in.zip"
+    zp.write_bytes(_zip({"a.mp4": b"a" * 40, "b.mp4": b"b" * 40,
+                         "c.mp4": b"c" * 40}))
+    tmp = tmp_path / "t"
+    tmp.mkdir()
+    res = IntakeResult(kind="dropbox", source="s", campaign=c.id)
+    _take_zip(_Run(tmp_path, c, res, FakeIngest()), zp, tmp, {}, 100, 100)
+    assert len(res.jobs) == 2 and res.skipped == {"too_large": 1}
+
+
+def test_disk_error_while_copying_is_a_fixed_sentence(tmp_path, monkeypatch):
+    c = _campaign(tmp_path)
+
+    def broken(self, n=-1):
+        raise OSError(f"disk full writing {tmp_path}")
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", broken)
+    with pytest.raises(IntakeError) as e:
+        intake_source(tmp_path, c, LINK, _mock(), today=TODAY,
+                      ingest_fn=FakeIngest())
+    assert str(e.value) == DOWNLOAD_FAILED
+    assert e.value.__context__ is None
+    assert list((tmp_path / "captures").iterdir()) == []
+    assert _jobs(tmp_path) == []
+
+
+def test_copy_member_removes_partial_file_on_error(tmp_path):
+    from clipforge.intake import _copy_member
+
+    class Src(io.BytesIO):
+        def read(self, n=-1):
+            if self.tell():
+                raise OSError("boom")
+            return super().read(10)
+
+    class Z:
+        def open(self, info):
+            return Src(b"x" * 100)
+    out = tmp_path / "m.mp4"
+    with pytest.raises(OSError):
+        _copy_member(Z(), None, out, 1000)
+    assert not out.exists()
+
+
+def test_httpx_loggers_never_log_urls():
+    import logging
+    from clipforge.intake import adapters
+    assert adapters.logging is logging
+    for name in ("httpx", "httpcore"):
+        assert logging.getLogger(name).level == logging.WARNING
+
+
+@pytest.mark.parametrize("status", ["is_live", "is_upcoming"])
+def test_live_or_upcoming_video_is_refused(tmp_path, status):
+    c = _campaign(tmp_path)
+    a = _mock(live_status=status)
+    with pytest.raises(CampaignRefused) as e:
+        intake_source(tmp_path, c, YT, a, today=TODAY,
+                      ingest_fn=FakeIngest())
+    assert str(e.value) == LIVE_VIDEO
+    assert [k for k, _ in a.calls] == ["owner"]
+
+
+def test_take_checks_the_video_key_under_the_lock(tmp_path):
+    """Two intakes of one video that both passed the early check (different
+    bytes, same video id) still make one job."""
+    c = _campaign(tmp_path)
+    res = IntakeResult(kind="youtube", source=YT, campaign=c.id)
+    run = _Run(tmp_path, c, res, FakeIngest())
+    key = f"{c.id}:youtube:{VID}"
+    for n, data in enumerate((b"first download", b"second download")):
+        f = tmp_path / f"v{n}.mp4"
+        f.write_bytes(data)
+        run.take(f, VID, {"kind": "youtube"}, key)
+    assert len(res.jobs) == 1
+    assert res.duplicates[0]["reason"] == DUPLICATE_ITEM
+
+
+def test_records_exist_before_ingest_marks_the_job(tmp_path):
+    c = _campaign(tmp_path)
+    seen = []
+
+    class Checking(FakeIngest):
+        def __call__(self, src, workspace, job_id=None):
+            jd = Path(workspace) / job_id
+            seen.append(((jd / "campaign.json").exists(),
+                         (jd / PROVENANCE_FILE).exists(),
+                         (jd / "manifest.json").exists()))
+            return super().__call__(src, workspace, job_id)
+    intake_source(tmp_path, c, LINK, _mock(), today=TODAY,
+                  ingest_fn=Checking())
+    assert seen == [(True, True, False)]
+
+
+def test_crash_between_steps_never_leaves_a_job_without_records(
+        tmp_path, monkeypatch):
+    import clipforge.intake as intake_mod
+    c = _campaign(tmp_path)
+    # crash after ingest, before the index is saved
+    real_save = intake_mod.save_index
+
+    def crash(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(intake_mod, "save_index", crash)
+    with pytest.raises(KeyboardInterrupt):
+        intake_source(tmp_path, c, LINK, _mock(), today=TODAY,
+                      ingest_fn=FakeIngest())
+    (job,) = _jobs(tmp_path)
+    for f in ("manifest.json", "campaign.json", PROVENANCE_FILE):
+        assert (tmp_path / job / f).exists()
+    # crash in ingest itself: no manifest, so not a job; a re-run finishes
+    monkeypatch.setattr(intake_mod, "save_index", real_save)
+    shutil.rmtree(tmp_path / job)
+
+    class Dies(FakeIngest):
+        def __call__(self, src, workspace, job_id=None):
+            raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        intake_source(tmp_path, c, LINK, _mock(), today=TODAY,
+                      ingest_fn=Dies())
+    assert not (tmp_path / job / "manifest.json").exists()
+    r = intake_source(tmp_path, c, LINK, _mock(), today=TODAY,
+                      ingest_fn=FakeIngest())
+    assert r.jobs == [job]
+    assert read_provenance(tmp_path / job)["campaign"] == c.id
+
+
+def test_dedupe_is_per_campaign(tmp_path):
+    camps = [{**CAMP, "id": "camp-a"}, {**CAMP, "id": "camp-b"}]
+    (tmp_path / "campaigns.json").write_text(
+        json.dumps({"campaigns": camps}), encoding="utf-8")
+    a, b = load_campaigns(tmp_path)
+    ra = intake_source(tmp_path, a, LINK, _mock(), today=TODAY,
+                       ingest_fn=FakeIngest())
+    rb = intake_source(tmp_path, b, LINK, _mock(), today=TODAY,
+                       ingest_fn=FakeIngest())
+    assert len(ra.jobs) == len(rb.jobs) == 1 and ra.jobs != rb.jobs
+    cb = json.loads((tmp_path / rb.jobs[0] / "campaign.json").read_text(
+        encoding="utf-8"))
+    assert cb["id"] == "camp-b"
+    again = intake_source(tmp_path, b, LINK, _mock(), today=TODAY,
+                          ingest_fn=FakeIngest())
+    assert again.jobs == [] and again.duplicates[0]["job_id"] == rb.jobs[0]

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import os
 import re
 import subprocess
@@ -33,6 +34,11 @@ from typing import Callable, Optional, Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from clipforge.capture import FORBIDDEN_OPTIONS, NOT_INSTALLED, find_tool
+
+# httpx and httpcore log every request URL at INFO/DEBUG; a Dropbox shared
+# link is a credential, so they only ever log warnings and errors
+for _name in ("httpx", "httpcore"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 
 # 8 GiB: about four hours of 1080p60 stream footage
 MAX_DOWNLOAD_BYTES = 8 * 1024 ** 3
@@ -65,6 +71,7 @@ class VideoOwner:
     video_id: Optional[str]
     channel_id: Optional[str]     # UC + 22 characters
     handle: Optional[str]         # @handle
+    live_status: Optional[str] = None   # yt-dlp: is_live, is_upcoming, ...
 
 
 @dataclass(frozen=True)
@@ -180,6 +187,10 @@ class DropboxSharedFolder:
         import httpx
         out = Path(dest) / "dropbox.download"
         target = dropbox_download_url(url)
+        # Errors are raised outside the except blocks: an httpx error's
+        # text carries the link, and raising inside the block would keep
+        # it on the new exception's __context__.
+        failed: Optional[str] = None
         try:
             with httpx.Client(transport=self.transport, timeout=self.timeout,
                               follow_redirects=False, trust_env=False) as cl:
@@ -206,13 +217,12 @@ class DropboxSharedFolder:
                     finally:
                         resp.close()
                 raise IntakeError(DOWNLOAD_FAILED)     # too many redirects
-        except IntakeError:
-            out.unlink(missing_ok=True)
-            raise
+        except IntakeError as exc:
+            failed = str(exc)                    # one of our fixed sentences
         except (httpx.HTTPError, OSError, ValueError):
-            # str(exc) can carry the link: never show or chain it
-            out.unlink(missing_ok=True)
-            raise IntakeError(DOWNLOAD_FAILED) from None
+            failed = DOWNLOAD_FAILED
+        out.unlink(missing_ok=True)
+        raise IntakeError(failed or DOWNLOAD_FAILED)
 
     @staticmethod
     def _save(resp, out: Path, max_bytes: int) -> None:
@@ -250,13 +260,14 @@ class YouTube:
         return _check_command([
             "yt-dlp", "--ignore-config", "--no-warnings", "--no-playlist",
             "--skip-download", "--print", "id", "--print", "channel_id",
-            "--print", "uploader_id", "--", url])
+            "--print", "uploader_id", "--print", "live_status", "--", url])
 
     @staticmethod
     def download_command(url: str, out: Path, max_bytes: int) -> list[str]:
         return _check_command([
             "yt-dlp", "--ignore-config", "--no-warnings", "--no-playlist",
-            "-f", "bv*+ba/b", "--remux-video", "mp4",
+            "--match-filter", "!is_live", "-f", "bv*+ba/b",
+            "--remux-video", "mp4",
             "--max-filesize", str(int(max_bytes)), "-o", str(out),
             "--", url])
 
@@ -267,17 +278,19 @@ class YouTube:
                                encoding="utf-8", errors="replace",
                                timeout=timeout)
         except (OSError, subprocess.SubprocessError):
-            raise IntakeError(DOWNLOAD_FAILED) from None
+            pass       # raised below, so the command is not on __context__
+        raise IntakeError(DOWNLOAD_FAILED)
 
     def owner(self, url):
         p = self._run(self.owner_command(url), 120)
         lines = [s.strip() for s in (p.stdout or "").splitlines()]
-        if p.returncode != 0 or len(lines) < 3:
+        if p.returncode != 0 or len(lines) < 4:
             return None
 
         def val(s):
             return None if not s or s in ("NA", "None") else s
-        return VideoOwner(val(lines[0]), val(lines[1]), val(lines[2]))
+        return VideoOwner(val(lines[0]), val(lines[1]), val(lines[2]),
+                          val(lines[3]))
 
     def download(self, url, dest, max_bytes):
         out = Path(dest) / "youtube.mp4"
@@ -310,6 +323,7 @@ class MockAdapter:
     youtube_payload: bytes = b"mock youtube video"
     channel_id: Optional[str] = None
     handle: Optional[str] = "@mockchannel"
+    live_status: Optional[str] = "not_live"
     calls: list = field(default_factory=list)
 
     def owner(self, url):
@@ -317,7 +331,7 @@ class MockAdapter:
         if self.channel_id is None and self.handle is None:
             return None
         return VideoOwner(youtube_video_id(url), self.channel_id,
-                          self.handle)
+                          self.handle, self.live_status)
 
     def download(self, url, dest, max_bytes):
         self.calls.append(("download", url))

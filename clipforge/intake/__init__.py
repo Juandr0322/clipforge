@@ -23,10 +23,17 @@ Rules:
   symlinks cannot write anywhere else (they are skipped and counted anyway,
   as are non-video files and members over the size cap). The temp dir is
   removed afterwards.
-- SHA-256 dedupe across the workspace (dedupe.py): the same bytes from two
-  sources make one job, and re-running an intake creates nothing new.
-- A file that fails to ingest leaves no job dir behind and is reported with
-  a fixed sentence.
+- Zip bombs: members that expand more than MAX_COMPRESSION_RATIO times are
+  skipped, and at most max_bytes are extracted from one zip in all.
+- SHA-256 dedupe per campaign across the workspace (dedupe.py): the same
+  bytes from two sources of one campaign make one job, and re-running an
+  intake creates nothing new.
+- campaign.json and provenance.json are written into the job dir before
+  ingest writes manifest.json (the state machine), so a crash can never
+  leave an ingested job without them. A file that fails to ingest leaves no
+  job dir behind and is reported with a fixed sentence.
+- The index lock is in-process only (review.store.job_lock): the CLI and the
+  server must not run intake on the same workspace at the same time.
 """
 from __future__ import annotations
 
@@ -45,19 +52,23 @@ from clipforge.campaigns import (
     Campaign, CampaignRefused, check_capture, write_job_campaign,
 )
 from clipforge.capture import CAPTURES_DIR, UNKNOWN_OWNER
+from clipforge.common.manifest import Manifest
 from clipforge.intake.adapters import (
     DOWNLOAD_FAILED, MAX_DOWNLOAD_BYTES, TOO_LARGE, WRONG_ADAPTER,
     IntakeError, MockAdapter, SourceAdapter, dropbox_download_url,
     dropbox_key, get_adapter, source_id, youtube_canonical, youtube_video_id,
 )
 from clipforge.intake.dedupe import (
-    existing_job, index_lock, load_index, save_index, sha256_file,
+    existing_job, index_lock, load_index, save_index, sha256_file, sha_key,
+    youtube_key,
 )
 from clipforge.review.store import replace_with_retry
 
 PROVENANCE_FILE = "provenance.json"
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".webm", ".mkv", ".m4v", ".avi")
 MAX_ZIP_MEMBERS = 5000
+# video barely compresses; a member that expands more than this is a bomb
+MAX_COMPRESSION_RATIO = 100
 ITEM_MAX_CHARS = 300
 
 # fixed sentences (no link, path or job id)
@@ -65,6 +76,8 @@ NOT_LISTED = ("That link is not one of the campaign's intake sources, so "
               "ClipForge will not fetch it.")
 NOT_OWNER = ("That video is not from a channel listed in the campaign's "
              "sources, so ClipForge will not fetch it.")
+LIVE_VIDEO = ("That video is live or has not aired yet, so intake will not "
+              "fetch it. Use `clipforge record` for live streams.")
 INGEST_FAILED = "That file could not be ingested, so no job was made for it."
 DUPLICATE = "Already ingested (same SHA-256)."
 DUPLICATE_ITEM = "Already ingested (same video)."
@@ -122,25 +135,34 @@ def member_problem(info: zipfile.ZipInfo, max_bytes: int) -> Optional[str]:
         return "not_video"
     if info.file_size > max_bytes:
         return "too_large"
+    if info.file_size > 0 and (info.compress_size <= 0 or
+                               info.file_size / info.compress_size
+                               > MAX_COMPRESSION_RATIO):
+        return "compression_ratio"      # a zip bomb, not a video
     return None
 
 
 def _copy_member(z: zipfile.ZipFile, info: zipfile.ZipInfo, out: Path,
-                 max_bytes: int) -> bool:
+                 max_bytes: int) -> Optional[int]:
     """Copy one member to `out`, stopping past max_bytes (the size in the
-    zip header can lie). False when it was too large."""
+    zip header can lie). The bytes copied, or None when it was too large.
+    Any error removes the partial file before it propagates."""
     got = 0
-    with z.open(info) as src, open(out, "wb") as dst:
-        while True:
-            block = src.read(1 << 20)
-            if not block:
-                return True
-            got += len(block)
-            if got > max_bytes:
-                dst.close()
-                out.unlink(missing_ok=True)
-                return False
-            dst.write(block)
+    try:
+        with z.open(info) as src, open(out, "wb") as dst:
+            while True:
+                block = src.read(1 << 20)
+                if not block:
+                    return got
+                got += len(block)
+                if got > max_bytes:
+                    break
+                dst.write(block)
+    except BaseException:
+        out.unlink(missing_ok=True)
+        raise
+    out.unlink(missing_ok=True)
+    return None
 
 
 # ------------------------------------------------------------- job writing
@@ -179,34 +201,43 @@ class _Run:
 
     def take(self, path: Path, item: str, prov: dict,
              item_key: Optional[str] = None) -> None:
-        """Dedupe, ingest and record one file."""
+        """Dedupe, ingest and record one file, all under the index lock (a
+        second intake of the same file or video waits, then finds it)."""
         sha = sha256_file(path)
+        key = sha_key(self.campaign.id, sha)
         with index_lock(self.ws):
             index = load_index(self.ws)
-            hit = existing_job(self.ws, index, "sha256", sha)
+            hit = existing_job(self.ws, index, "sha256", key)
+            reason = DUPLICATE
+            if not hit and item_key:
+                hit = existing_job(self.ws, index, "items", item_key)
+                reason = DUPLICATE_ITEM
             if hit:
                 self.result.duplicates.append(
-                    {"item": item, "job_id": hit, "reason": DUPLICATE})
+                    {"item": item, "job_id": hit, "reason": reason})
                 if item_key and index["items"].get(item_key) != hit:
                     index["items"][item_key] = hit
                     save_index(self.ws, index)
                 return
             job_id = job_id_for(self.campaign, sha)
             job_dir = self.ws / job_id
-            existed = job_dir.exists()
+            was_job = Manifest.path_for(job_dir).exists()
             try:
-                self.ingest_fn(path, self.ws, job_id=job_id)
+                # the records first: manifest.json, written last by ingest,
+                # is what makes the dir a job
+                job_dir.mkdir(parents=True, exist_ok=True)
                 write_job_campaign(job_dir, self.campaign)
                 write_provenance(job_dir, {
                     **prov, "item": item, "sha256": sha,
                     "fetched_at": _now(), "campaign": self.campaign.id})
+                self.ingest_fn(path, self.ws, job_id=job_id)
             except Exception:  # noqa: BLE001 - any failure: no half job
-                if not existed:
+                if not was_job:
                     shutil.rmtree(job_dir, ignore_errors=True)
                 self.result.failed.append({"item": item,
                                            "error": INGEST_FAILED})
                 return
-            index["sha256"][sha] = job_id
+            index["sha256"][key] = job_id
             if item_key:
                 index["items"][item_key] = job_id
             save_index(self.ws, index)
@@ -247,8 +278,11 @@ def _owner_channel(campaign: Campaign, owner) -> str:
 
 def _youtube(run: _Run, adapter, vid: str, tmp: Path, max_bytes: int):
     url = youtube_canonical(vid)
-    channel = _owner_channel(run.campaign, adapter.owner(url))
-    item_key = f"youtube:{vid}"
+    owner = adapter.owner(url)
+    channel = _owner_channel(run.campaign, owner)
+    if owner.live_status in ("is_live", "is_upcoming"):
+        raise CampaignRefused(LIVE_VIDEO)
+    item_key = youtube_key(run.campaign.id, vid)
     with index_lock(run.ws):
         hit = existing_job(run.ws, load_index(run.ws), "items", item_key)
     if hit:
@@ -284,8 +318,19 @@ def _dropbox(run: _Run, adapter, url: str, tmp: Path, max_bytes: int,
         d.path.replace(target)
         run.take(target, name, prov)
         return
+    _take_zip(run, d.path, tmp, prov, max_bytes, file_cap)
+
+
+def _take_zip(run: _Run, zip_path: Path, tmp: Path, prov: dict,
+              max_bytes: int, file_cap: int) -> None:
+    """Every acceptable member, one at a time: copied to a numbered temp
+    file (never extracted by name), taken, deleted. At most max_bytes are
+    extracted in all; a member whose declared size would pass that is
+    skipped as too_large, and the copy itself stops at the real size."""
+    total = 0
+    failed = False
     try:
-        with zipfile.ZipFile(d.path) as z:
+        with zipfile.ZipFile(zip_path) as z:
             infos = [i for i in z.infolist() if not i.is_dir()]
             for n, info in enumerate(infos):
                 if n >= MAX_ZIP_MEMBERS:
@@ -295,27 +340,35 @@ def _dropbox(run: _Run, adapter, url: str, tmp: Path, max_bytes: int,
                 if why:
                     run.result.skip(why)
                     continue
+                cap = min(file_cap, max_bytes - total)
+                if info.file_size > cap:
+                    run.result.skip("too_large")
+                    continue
                 ext = PurePosixPath(info.filename.replace("\\", "/")) \
                     .suffix.lower()
                 out = tmp / f"item-{n:06d}{ext}"
                 try:
-                    fits = _copy_member(z, info, out, file_cap)
+                    got = _copy_member(z, info, out, cap)
                 except (zipfile.BadZipFile, NotImplementedError,
                         RuntimeError, EOFError, ValueError):
                     # damaged, encrypted or lying about its size
                     out.unlink(missing_ok=True)
                     run.result.skip("corrupt")
                     continue
-                if not fits:
+                if got is None:
                     run.result.skip("too_large")
                     continue
+                total += got
                 try:
                     run.take(out, _clean_item(info.filename), prov)
                 finally:
                     out.unlink(missing_ok=True)
     except (zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError,
-            RuntimeError, EOFError):
-        raise IntakeError(DOWNLOAD_FAILED) from None
+            RuntimeError, EOFError, OSError):
+        # a disk error while copying: the message would name a temp path
+        failed = True
+    if failed:
+        raise IntakeError(DOWNLOAD_FAILED)
 
 
 def intake_source(workspace, campaign: Campaign, url: str,
@@ -361,7 +414,7 @@ def intake_source(workspace, campaign: Campaign, url: str,
 
 __all__ = [
     "DUPLICATE", "DUPLICATE_ITEM", "INGEST_FAILED", "IntakeError",
-    "IntakeResult", "NOT_LISTED", "NOT_OWNER", "PROVENANCE_FILE",
+    "IntakeResult", "LIVE_VIDEO", "NOT_LISTED", "NOT_OWNER", "PROVENANCE_FILE",
     "intake_source", "job_id_for", "member_problem", "read_provenance",
     "write_provenance",
 ]
