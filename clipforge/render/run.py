@@ -17,6 +17,9 @@ from clipforge.common.manifest import Manifest, Stage
 from clipforge.refine.refine import RefinedSet
 from clipforge.reframe.detect import CropPath
 from clipforge.render.captions import CaptionStyle, group_words, to_ass
+from clipforge.render.headline import (
+    BRAND_MAX_CHARS, HeadlinePreset, build_headline_ass,
+)
 from clipforge.campaigns import DISCLOSURE_MAX_CHARS
 from clipforge.render.overlays import (
     END_CARD_MAX_SEC, OverlayConfig, ZoomSpec, build_overlay_ass,
@@ -75,15 +78,20 @@ def _v2_fields(job_dir: Path, m: Manifest, rs: RefinedSet) -> dict[int, dict]:
     return out
 
 
-def _plan_extras(clip, fields: dict, cfg: OverlayConfig, renders: Path):
+def _plan_extras(clip, fields: dict, cfg: OverlayConfig, renders: Path,
+                 headline: bool = False):
     """Decide the value-adds for one clip. Returns (zoom, overlay_ass_path,
     end_card_sec, entries) where entries are the report value_adds rows
-    (without captions); overlay_ass_path is None when nothing is drawn."""
+    (without captions); overlay_ass_path is None when nothing is drawn.
+    `headline` (F69): the headline bar owns the top of the frame, so the
+    context overlay is skipped."""
     dur = clip.end - clip.start
     entries, events, zoom = [], [], None
 
     ev = None
-    if not cfg.context_overlay:
+    if headline:
+        reason = "the headline bar uses the top of the frame"
+    elif not cfg.context_overlay:
         reason = "disabled by CLIPFORGE_CONTEXT_OVERLAY"
     else:
         ev = context_event(fields.get("context_setup"), dur)
@@ -137,6 +145,18 @@ def _plan_extras(clip, fields: dict, cfg: OverlayConfig, renders: Path):
     return zoom, ass, card, entries
 
 
+def _brand_overlay(value) -> tuple[str, float] | None:
+    """(sanitised text, seconds) from a brand_overlay argument, or None
+    when it is not a non-empty text and a finite number of seconds > 0."""
+    if not isinstance(value, (tuple, list)) or len(value) != 2:
+        return None
+    text, sec = value
+    text = sanitize_text(text, BRAND_MAX_CHARS)
+    if not text or not _num(sec) or sec <= 0:
+        return None
+    return text, float(sec)
+
+
 def _record_value_adds(job_dir: Path, clip_id: int, entries: list) -> None:
     _record(job_dir, clip_id, "value_adds", entries)
 
@@ -186,12 +206,19 @@ def render_job(job_dir: str | Path, force: bool = False,
                contact_sheets: bool = True,
                overlays: OverlayConfig | None = None,
                audio: AudioLayerConfig | None = None,
-               layout=None, disclosure: str | None = None) -> Manifest:
+               layout=None, disclosure: str | None = None,
+               caption_preset: HeadlinePreset | None = None,
+               brand_overlay: tuple[str, float] | None = None) -> Manifest:
     """`layout` (F56) is a clipforge.layout.LayoutChoice: with a layout the
     clips are stacked (facecam over gameplay) and captions sit on the seam;
     without one (or None) they use the face-tracked crop as before.
     `disclosure` (F57) is the campaign's ad disclosure, drawn on every clip
-    (even with captions off) and listed in the report's value_adds."""
+    (even with captions off) and listed in the report's value_adds.
+    `caption_preset` (F69) is a render.headline.HeadlinePreset: with
+    captions on, the clip gets the headline bar and word-by-word captions.
+    `brand_overlay` (F69) is (text, seconds): the text is drawn from 0 s for
+    that long (capped at the clip), via the captions file like the
+    disclosure. Both None = the render is unchanged."""
     job_dir = Path(job_dir)
     m = Manifest.load(job_dir)
 
@@ -226,19 +253,34 @@ def render_job(job_dir: str | Path, force: bool = False,
             lib = load_library(acfg.library_dir)
 
         disc = sanitize_text(disclosure, DISCLOSURE_MAX_CHARS) or None
+        brand = _brand_overlay(brand_overlay)
+        preset = caption_preset if captions else None
         for clip in rs.clips:
             out = renders / f"clip_{clip.id:03d}.mp4"
             ass_path = None
             cards = []
+            head = None
             if captions:
                 cards = group_words(t.words, clip.start, clip.end)
-            if captions or disc:
-                # the disclosure covers the clip plus the longest end card
-                d = (disc, clip.end - clip.start + END_CARD_MAX_SEC) \
-                    if disc else None
+            # the disclosure and headline cover the clip plus the longest
+            # end card; the brand overlay at most the clip
+            cover = clip.end - clip.start + END_CARD_MAX_SEC
+            b = (brand[0], min(brand[1], clip.end - clip.start)) \
+                if brand else None
+            if captions or disc or b:
+                d = (disc, cover) if disc else None
                 ass_path = renders / f"clip_{clip.id:03d}.ass"
-                ass_path.write_text(to_ass(cards, style, disclosure=d),
-                                    encoding="utf-8", newline="\n")
+                if preset is not None:
+                    text, head = build_headline_ass(
+                        t.words, clip.start, clip.end, preset, clip.hook,
+                        style=style, total=cover, disclosure=d,
+                        brand_overlay=b)
+                elif b:
+                    text = to_ass(cards, style, disclosure=d,
+                                  brand_overlay=b)
+                else:
+                    text = to_ass(cards, style, disclosure=d)
+                ass_path.write_text(text, encoding="utf-8", newline="\n")
             crop = CropPath.load(crops_dir / f"clip_{clip.id:03d}.json")
             kw = dict(src_w=m.ingest.normalized_width,
                       src_h=m.ingest.normalized_height,
@@ -247,7 +289,8 @@ def render_job(job_dir: str | Path, force: bool = False,
                 kw["stack_vf"] = stack_vf
             try:
                 zoom, ov_ass, card, entries = _plan_extras(
-                    clip, v2.get(clip.id, {}), cfg, renders)
+                    clip, v2.get(clip.id, {}), cfg, renders,
+                    **({"headline": True} if head else {}))
             except Exception:  # noqa: BLE001 - extras are best-effort
                 zoom, ov_ass, card = None, None, 0.0
                 entries = [{"name": n, "applied": False,
@@ -348,6 +391,21 @@ def render_job(job_dir: str | Path, force: bool = False,
                 "reason": ("burned in from the transcript" if cards else
                            "captions disabled" if not captions
                            else "no words in this clip")})
+            if preset is not None:
+                entries.append({
+                    "name": "caption_preset", "applied": True,
+                    "preset": preset.label, "base": preset.base,
+                    "reason": "headline bar and word-by-word captions",
+                    "headline": head or ""})
+            if b:
+                entries.append({"name": "brand_overlay", "applied": True,
+                                "reason": "brand text from the start of "
+                                          "the clip", "text": b[0],
+                                "start": 0.0, "end": round(b[1], 3)})
+            elif brand_overlay is not None:
+                entries.append({"name": "brand_overlay", "applied": False,
+                                "reason": "brand overlay text or seconds "
+                                          "not usable"})
             if disc:
                 entries.append({"name": "disclosure", "applied": True,
                                 "reason": "campaign ad disclosure, top left, "
