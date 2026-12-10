@@ -9,6 +9,7 @@ import sys
 import types
 from pathlib import Path
 
+import anthropic
 import pytest
 
 from clipforge.compliance import engines as E
@@ -19,6 +20,7 @@ from clipforge.compliance.engines import (
     parse_classifier_reply, extract_frames)
 
 ROOT = Path(__file__).resolve().parent.parent
+REAL_ANTHROPIC = anthropic.Anthropic   # captured before any patching
 
 
 @pytest.fixture(autouse=True)
@@ -26,6 +28,25 @@ def _clean_env(monkeypatch):
     for var in ("CLIPFORGE_OCR", "CLIPFORGE_CLASSIFIER", "CLIPFORGE_OCR_MOCK",
                 "CLIPFORGE_CLASSIFIER_MOCK", "ANTHROPIC_WORKSPACE_ID"):
         monkeypatch.delenv(var, raising=False)
+
+
+class _RealClientForbidden:
+    def __init__(self, *a, **kw):
+        raise AssertionError("a test tried to build a real anthropic client")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_anthropic_client(monkeypatch):
+    """Any real client construction fails; stub_sdk overrides this."""
+    import anthropic
+    monkeypatch.setattr(anthropic, "Anthropic", _RealClientForbidden)
+
+
+def test_real_client_construction_is_blocked():
+    import anthropic
+    sdk_client = getattr(anthropic, "Anthropic")
+    with pytest.raises(AssertionError, match="real anthropic client"):
+        sdk_client(api_key="x")
 
 
 # ------------------------------------------------------- abstract classes
@@ -462,8 +483,7 @@ def test_anthropic_classifier_falls_back_without_key(stub_sdk):
 
 
 def test_lazy_client_kwargs_exist_in_real_sdk_signature():
-    import anthropic
-    params = inspect.signature(anthropic.Anthropic.__init__).parameters
+    params = inspect.signature(REAL_ANTHROPIC.__init__).parameters
     assert {"timeout", "max_retries"} <= set(params)
 
 

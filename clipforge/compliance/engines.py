@@ -276,6 +276,7 @@ class TesseractOCR(OCREngine):
 
     def __init__(self, min_conf: float = 0.5):
         self.min_conf = min_conf
+        self.frame_errors: list[str] = []
         self._pt = None
         try:
             import pytesseract
