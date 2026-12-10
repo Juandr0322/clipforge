@@ -1628,7 +1628,9 @@
       "area": [
         "clipforge/render/render.py",
         "clipforge/render/run.py",
-        "tests/test_render_blur.py"
+        "tests/test_render_blur.py",
+        "clipforge/edit/__init__.py",
+        "tests/test_edit.py"
       ],
       "depends_on": [
         "F69",
@@ -1641,7 +1643,7 @@
         "missing or junk compliance.json -> no blur, render never fails because of it"
       ],
       "passes": false,
-      "notes": "P0-5d. Plan: docs/plans/togi-campaign.md. Built after F69 so render/run.py has one owner per wave. Needs SPEC amendment A8."
+      "notes": "P0-5d. Plan: docs/plans/togi-campaign.md. Built after F69 so render/run.py has one owner per wave. Needs SPEC amendment A8. Review round 1: area extended to edit/__init__.py so F64 edit re-renders keep the blur; logo_blur rows carry required/applied."
     },
     {
       "id": "F74",

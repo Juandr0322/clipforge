@@ -91,3 +91,5 @@
 2026-12-10 | F67 | reviewer | major | no zip-bomb ratio or total extracted-bytes cap on Dropbox zips
 2026-12-10 | F67 | reviewer | minor | Dropbox link survived in exception __context__ and httpx INFO logs; live streams accepted by yt-dlp path; dedupe race on item_key; crash could leave job without campaign/provenance; raw OSError; DNS not blocked in tests; dedupe now per campaign
 2026-12-10 | F71 | reviewer | major | (round 2) any URL (kick.com, twitch.tv, discord.gg) counted as casino; all-caps casino codes missed; spaced-letter false positive
+2026-12-10 | F73 | reviewer | major | F64 edit re-render skipped the blur while report said applied:true; thin/junk boxes dropped silently with applied:true; logo_blur row could not tell not-needed from needed-but-missing (added required flag)
+2026-12-10 | F73 | reviewer | minor | _num OverflowError on huge ints (pre-existing); boxblur ran outside its window and was weak on small boxes; wrong fallback wording
