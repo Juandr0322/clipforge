@@ -142,14 +142,14 @@ def member_problem(info: zipfile.ZipInfo, max_bytes: int) -> Optional[str]:
     return None
 
 
-def _copy_member(z: zipfile.ZipFile, info: zipfile.ZipInfo, out: Path,
+def _copy_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo, out: Path,
                  max_bytes: int) -> Optional[int]:
     """Copy one member to `out`, stopping past max_bytes (the size in the
     zip header can lie). The bytes copied, or None when it was too large.
     Any error removes the partial file before it propagates."""
     got = 0
     try:
-        with z.open(info) as src, open(out, "wb") as dst:
+        with zf.open(info) as src, open(out, "wb") as dst:
             while True:
                 block = src.read(1 << 20)
                 if not block:
@@ -330,8 +330,8 @@ def _take_zip(run: _Run, zip_path: Path, tmp: Path, prov: dict,
     total = 0
     failed = False
     try:
-        with zipfile.ZipFile(zip_path) as z:
-            infos = [i for i in z.infolist() if not i.is_dir()]
+        with zipfile.ZipFile(zip_path) as zf:
+            infos = [i for i in zf.infolist() if not i.is_dir()]
             for n, info in enumerate(infos):
                 if n >= MAX_ZIP_MEMBERS:
                     run.result.skip("too_many")
@@ -348,7 +348,7 @@ def _take_zip(run: _Run, zip_path: Path, tmp: Path, prov: dict,
                     .suffix.lower()
                 out = tmp / f"item-{n:06d}{ext}"
                 try:
-                    got = _copy_member(z, info, out, cap)
+                    got = _copy_member(zf, info, out, cap)
                 except (zipfile.BadZipFile, NotImplementedError,
                         RuntimeError, EOFError, ValueError):
                     # damaged, encrypted or lying about its size

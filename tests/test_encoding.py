@@ -58,7 +58,7 @@ TEXT = "¡Qué día, señor Müller! “naïve” café … 😀 — ok"
 UTF8_NAMES = {"utf-8", "utf8", "utf-8-sig"}
 # receivers whose .open() is binary-only (wave.open(path, "rb") has no
 # encoding parameter at all)
-BINARY_ONLY_OPEN = {"wave"}
+BINARY_ONLY_OPEN = {"wave", "zf"}   # zf = a zipfile.ZipFile: its open() is always binary
 
 
 def _const(node):
@@ -177,6 +177,7 @@ def test_guard_catches_what_it_should():
         "p.write_text(s, 'utf-8')", "p.read_text('utf-8')",
         "open(p, encoding='utf-8')", "open(p, 'rb')", "open(p, 'w', -1, 'utf-8')",
         "io.open(p, 'wb')", "p.open('rb')", "p.open('wb')", "p.open(mode='ab')",
+        "zf.open(info)",
         "p.open('w', encoding='utf-8')", "wave.open(str(p), 'rb')",
         "os.path.exists(p)", "x.read()",
         "subprocess.run(c, capture_output=True)", "subprocess.run(c, text=False)",
