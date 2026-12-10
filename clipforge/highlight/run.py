@@ -17,6 +17,7 @@ from clipforge.common.manifest import Manifest, Stage
 from clipforge.highlight.backends import (
     RAW_REPLY_GLOB, USAGE_FIELDS, USAGE_NAME, Highlighter,
 )
+from clipforge.highlight.profile_score import apply_profile, hints_of
 from clipforge.transcribe.schema import Transcript
 
 # Counters added together when a retry follows a failed attempt.
@@ -97,9 +98,18 @@ def write_usage(job_dir: Path, record: dict) -> bool:
         return False
 
 
+def _audio_path(job_dir: Path, m: Manifest) -> Path:
+    """The job's ingest WAV (audio.wav unless the manifest names another)."""
+    name = m.ingest.audio_wav if m.ingest is not None else "audio.wav"
+    return job_dir / name
+
+
 def highlight_job(job_dir: str | Path, highlighter: Highlighter,
                   min_score: int = 55, max_candidates: int = 12,
-                  force: bool = False) -> Manifest:
+                  force: bool = False, profile=None) -> Manifest:
+    """`profile`: an optional campaign Profile (campaigns/profile.py). Its
+    highlight hints, when present, cap, re-score and re-rank the candidates
+    (highlight/profile_score.py); without them the output is unchanged."""
     job_dir = Path(job_dir)
     m = Manifest.load(job_dir)
 
@@ -124,6 +134,9 @@ def highlight_job(job_dir: str | Path, highlighter: Highlighter,
         cset = highlighter.find_highlights(
             t, min_score=min_score, max_candidates=max_candidates)
         write_usage(job_dir, merge_usage(highlighter.usage_record(), prior))
+        hints = hints_of(profile)
+        if hints:
+            cset = apply_profile(cset, t, hints, _audio_path(job_dir, m))
 
         # Post-condition: it's VALID for a video to yield zero candidates
         # (the prompt says don't invent weak ones), but we record it loudly.
