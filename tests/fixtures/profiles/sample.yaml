@@ -1,0 +1,44 @@
+# A generic, valid campaign profile used by the F66 tests.
+name: sample
+version: 2
+accounts:
+  - {id: main_ig, platform: reels, handle: "@sample_ig", kind: main, rpm: 0.2}
+  - {id: main_tt, platform: tiktok, handle: "@sample_tt", kind: main, rpm: 0.1}
+  - {id: main_yt, platform: shorts, handle: "@sample_yt", kind: main, rpm: 0}
+  - {id: story, platform: reels, handle: "@sample_story", kind: ai_storytime, rpm: 0.15}
+  - {id: memes, platform: x, handle: "@sample_memes", kind: text_meme, rpm: 0.05}
+required_overlay:
+  text: "BRAND"
+  within_sec: 2.5
+  spoken_aliases: ["brand", "brandy"]
+caption_blocklist: ["free money"]
+hashtags:
+  niche: ["#brand", "brandclips", "#Brand", "#niche3"]
+  broad: ["#fyp", "#viral", "#foryou", "#clips", "#trending", "#reels", "#shorts", "#more", "#extra"]
+  min_total: 8
+  max_total: 10
+routing:
+  - {if_flag: casino_footage, exclude_platforms: [tiktok]}
+  - {if_flag: text_meme, only_accounts: [memes]}
+  - {if_flag: ai_storytime, only_kinds: [ai_storytime]}
+highlight:
+  examples:
+    - {kind: dollar_figure, text: "Won $10,000 on one spin."}
+  cue_terms: ["no way"]
+  prefer_sec: [25, 45]
+  max_sec: 60
+caption_preset:
+  base: headline_bar
+  label: sample_headline
+  brand_text: "BRAND"
+  accent_color: "#ffd400"
+  headline_template: "{brand} {money}"
+casino_terms:
+  names: ["somecasino"]
+  url_pattern: true
+  promo_code_pattern: false
+gate:
+  max_strikes: 2
+milestones:
+  - {views: 1000000, label: "1M"}
+  - {views: 5000000}

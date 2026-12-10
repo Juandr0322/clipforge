@@ -1,0 +1,81 @@
+# Campaign profile for the TOGI clipping campaign (F66).
+# Loaded with yaml.safe_load behind a strict validator
+# (clipforge/campaigns/profile.py). It never grants permission:
+# campaigns.json in the workspace stays the only allowlist and must name this
+# profile with "profile": "togi".
+#
+# Handles only, never tokens or passwords (the loader rejects secret-like
+# keys). Quote any text YAML could read as a number, date or true/false.
+name: togi
+version: 1
+
+# rpm = payout per 1,000 views on that account, in dollars.
+# Handles are placeholders until Diego fills in the real accounts.
+accounts:
+  - {id: instagram, platform: reels, handle: "@togi_clips_ig", kind: main, rpm: 0.15}
+  - {id: tiktok, platform: tiktok, handle: "@togi_clips_tt", kind: main, rpm: 0.12}
+  - {id: shorts, platform: shorts, handle: "@togi_clips_yt", kind: main, rpm: 0.108}
+  - {id: ai_storytime_ig, platform: reels, handle: "@togi_storytime_ig", kind: ai_storytime, rpm: 0.15}
+  # platform unconfirmed (plan O2): assumed an Instagram text-meme page
+  - {id: text_meme, platform: reels, handle: "@togi_memes_ig", kind: text_meme, rpm: 0.05}
+
+# The brand must be on screen (or spoken) within the first 3 seconds.
+required_overlay:
+  text: "TOGI"
+  within_sec: 3
+  spoken_aliases: ["togi", "toggy", "togee", "toh gee"]
+
+# Words a caption or headline must never use.
+caption_blocklist:
+  - "guaranteed win"
+  - "free money"
+  - "risk free"
+  - "get rich quick"
+  - "sure bet"
+  - "can't lose"
+
+hashtags:
+  niche: ["#togi", "#togiclips", "#bigwin", "#highroller", "#streamhighlights"]
+  broad: ["#fyp", "#viral", "#foryou", "#clips", "#trending", "#reels", "#shorts"]
+  min_total: 8
+  max_total: 12
+
+# Flags come from the compliance step (casino_footage, text_meme) or the
+# clip's kind (ai_storytime). Every matching rule applies.
+routing:
+  - {if_flag: casino_footage, exclude_platforms: [tiktok]}
+  - {if_flag: text_meme, only_accounts: [text_meme]}
+  - {if_flag: ai_storytime, only_kinds: [ai_storytime]}
+
+# Hints for highlight scoring (F68): few-shot examples, cue words that mark a
+# strong hook, and the preferred clip length.
+highlight:
+  examples:
+    - {kind: dollar_figure, text: "He just turned $500 into $10,000 on one spin and the chat lost it."}
+    - {kind: win_loss_reaction, text: "Screams at the bonus buy, then goes dead silent when it pays nothing."}
+    - {kind: absurd_flex, text: "Casually says he lost a car's worth before lunch and keeps going."}
+    - {kind: quotable_question, text: "Would you take $50,000 right now or spin one more time?"}
+  cue_terms: ["no way", "let's go", "oh my god", "bonus", "max win", "all in"]
+  prefer_sec: [25, 45]
+  max_sec: 60
+
+caption_preset:
+  base: headline_bar
+  label: togi_headline
+  brand_text: "TOGI"
+  accent_color: "#FFD400"
+  headline_template: "{brand} | {money}"
+
+# Third-party casino names, links and promo codes get blurred and route the
+# clip away from tiktok (never a strike on their own).
+casino_terms:
+  names: ["stake", "roobet", "rollbit", "duelbits", "gamdom", "shuffle"]
+  url_pattern: true
+  promo_code_pattern: true
+
+gate:
+  max_strikes: 2
+
+milestones:
+  - {views: 1000000, label: "1M views"}
+  - {views: 5000000, label: "5M views"}
