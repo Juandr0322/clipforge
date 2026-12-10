@@ -1619,7 +1619,7 @@
         "shadow (default) changes no video; enforce removes only what decide() removes"
       ],
       "passes": false,
-      "notes": "P0-5c. Plan: docs/plans/togi-campaign.md. Open question O3: should brand_present be required for TOGI. From F68: add a hook_strength report section (quality/report.py SECTIONS + ClipReport) fed from the candidate's hook_strength {total, sub_scores}."
+      "notes": "P0-5c. Plan: docs/plans/togi-campaign.md. Open question O3: should brand_present be required for TOGI. From F68: add a hook_strength report section (quality/report.py SECTIONS + ClipReport) fed from the candidate's hook_strength {total, sub_scores}. From F71 review: compliance.json routing already applies the casino_unverified TikTok block after route(); casino_unverified is not in F66 FLAGS. F72 must reuse compliance.json routing (or re-apply the block) and never pass flags to route() raw (all accounts blocked) or filter them to known flags (block bypassed); test both cases."
     },
     {
       "id": "F73",

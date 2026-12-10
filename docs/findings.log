@@ -88,3 +88,6 @@
 2026-12-10 | F71 | reviewer | major | skipped casino check (OCR off by default, or doomed clip) left tiktok allowed; now fails closed via casino_unverified
 2026-12-10 | F71 | reviewer | major | URL regex matched normal sentences ("I'm in. Me too"); perceptual-hash storytime tail never matched 9:16 crops and scanned every proxy frame
 2026-12-10 | F71 | reviewer | minor | promo-code regex too broad; "stake"/"shuffle" common words; inputs_hash missed OCR availability/proxy/video; classifier junk treated as fail; clip duration from segments
+2026-12-10 | F67 | reviewer | major | no zip-bomb ratio or total extracted-bytes cap on Dropbox zips
+2026-12-10 | F67 | reviewer | minor | Dropbox link survived in exception __context__ and httpx INFO logs; live streams accepted by yt-dlp path; dedupe race on item_key; crash could leave job without campaign/provenance; raw OSError; DNS not blocked in tests; dedupe now per campaign
+2026-12-10 | F71 | reviewer | major | (round 2) any URL (kick.com, twitch.tv, discord.gg) counted as casino; all-caps casino codes missed; spaced-letter false positive
