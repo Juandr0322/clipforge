@@ -1799,7 +1799,7 @@
         "no platform API is called: CSV only"
       ],
       "passes": false,
-      "notes": "P2-1, plan only. Reuse F18's clipforge.db and F19's CSV import if they land first. Plan: docs/plans/togi-campaign.md."
+      "notes": "P2-1, plan only. Reuse F18's clipforge.db and F19's CSV import if they land first. Plan: docs/plans/togi-campaign.md. Owns the profile's `milestones` field (1M/5M progress); nothing else reads it."
     }
   ]
 }

@@ -93,3 +93,5 @@
 2026-12-10 | F71 | reviewer | major | (round 2) any URL (kick.com, twitch.tv, discord.gg) counted as casino; all-caps casino codes missed; spaced-letter false positive
 2026-12-10 | F73 | reviewer | major | F64 edit re-render skipped the blur while report said applied:true; thin/junk boxes dropped silently with applied:true; logo_blur row could not tell not-needed from needed-but-missing (added required flag)
 2026-12-10 | F73 | reviewer | minor | _num OverflowError on huge ints (pre-existing); boxblur ran outside its window and was weak on small boxes; wrong fallback wording
+2026-12-10 | F72 | reviewer | critical | gate re-run skipped already-gated clips so routing never refreshed (later casino_unverified / blur failure left tiktok allowed)
+2026-12-10 | F72 | reviewer | major | hand-edited compliance routing trusted over its own casino flags; one try block could lose routing; byte-identical test skipped in CI (shallow clone)
