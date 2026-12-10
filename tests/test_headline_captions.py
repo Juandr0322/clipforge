@@ -319,6 +319,129 @@ def test_brand_overlay_clear_of_captions():
     assert 1920 - brand_margin_v(st) - 80 >= zone.y
 
 
+# ------------------------------------------------- review round 1 fixes
+def _style_fields(ass, name):
+    line = next(x for x in ass.splitlines()
+                if x.startswith(f"Style: {name},"))
+    return line.split(",")
+
+
+@pytest.mark.parametrize("ws", [
+    # duplicate starts and zero-length words (Whisper)
+    [("a", 1.0, 1.0), ("b", 1.0, 1.0), ("c", 1.0, 1.4), ("d", 1.5, 1.9)],
+    # out of order: "b" is stamped before "a"
+    [("a", 1.0, 1.2), ("b", 0.8, 1.3), ("c", 1.4, 1.6), ("d", 1.7, 2.0)],
+    [("a", 2.0, 2.2), ("b", 1.0, 1.1), ("c", 0.5, 0.6), ("d", 2.3, 2.6)],
+])
+def test_word_events_monotonic_without_zero_length(ws):
+    words = [Word.model_construct(w=w, start=a, end=b) for w, a, b in ws]
+    ev = hl.word_events(words, 0.0, 5.0, ACCENT_ASS)
+    assert ev
+    for (a, b, _), (c, _, _) in zip(ev, ev[1:]):
+        assert b - a >= 0.01 and b <= c + 1e-9      # no overlap, no flicker
+    assert ev[-1][1] - ev[-1][0] >= 0.01
+    seen = set()
+    for a, _, text in ev:
+        shown = _plain(text).split()
+        for word in shown:
+            spoken = next(s for w, s, _ in ws if w.upper() == word)
+            assert spoken <= a + 1e-9, (word, a)    # never shown early
+        seen |= set(shown)
+    assert seen == {w.upper() for w, _, _ in ws}    # every word appears
+
+
+def test_stacked_layouts_keep_captions_and_brand_below_headline():
+    import dataclasses
+    from clipforge.layout import CAM_SHARE_MAX, CAM_SHARE_MIN, Box, Layout
+    p = _preset(brand_text="ACME CASINO STREAMS LIVE")   # two-line headline
+    share = CAM_SHARE_MIN
+    while share <= CAM_SHARE_MAX + 1e-9:
+        lay = Layout(name="s", frame_w=1920, frame_h=1080,
+                     facecam=Box(0, 0, 10, 10), game=Box(0, 0, 10, 10),
+                     cam_share=share)
+        base = CaptionStyle()
+        st = dataclasses.replace(
+            base, margin_v=lay.caption_margin_v(base.font_size))
+        ass, head = hl.build_headline_ass(
+            _words(), 0.0, CLIP_LEN, p, style=st,
+            disclosure=("#ad Sponsored", 20.0), brand_overlay=("ACME", 3.0))
+        text = _style_events(ass, "Head")[0][2]
+        n = text.count("\\N") + 1
+        assert n == 2, head
+        head_mv = int(_style_fields(ass, "Head")[21])
+        head_bottom = (head_mv - hl.HEADLINE_PAD + 2 * hl.HEADLINE_PAD
+                       + -(-n * hl.HEADLINE_FONT_SIZE * hl.LINE_HEIGHT // 1))
+        b = _style_fields(ass, "Brand")
+        assert b[18] == "8"
+        brand_top = int(b[21])
+        assert brand_top - hl.BRAND_PAD >= head_bottom, share
+        cap_mv = int(_style_fields(ass, "Cap")[21])
+        cap = dataclasses.replace(st, margin_v=cap_mv)
+        assert hl.caption_top(cap) >= hl.brand_box_bottom(brand_top), share
+        assert cap_mv <= st.margin_v              # only ever moved down
+        share += 0.01
+
+
+def test_default_caption_position_kept_under_headline():
+    ass, _ = _build(brand_overlay=("ACME", 3.0))
+    assert _style_fields(ass, "Cap")[21] == "640"
+
+
+@pytest.mark.parametrize("brand,tpl", [
+    ("ACME SUPER LONG BRAND NAME XX", None),
+    ("ACME", "{brand} JUST WON A HUGE AMOUNT TONIGHT {figure}"),
+    ("ACME SUPER LONG BRAND NAME XX", "{figure} WIN {brand}"),
+])
+def test_truncation_never_cuts_the_figure(brand, tpl):
+    p = _preset(brand_text=brand, headline_template=tpl)
+    ws = [Word(w="$1,000,000", start=0.5, end=1.0),
+          Word(w="dollars", start=1.0, end=1.4)]
+    text = hl.headline_text(p, ws, 0.0, 5.0, "hook")
+    assert "$1,000,000" in text and len(text) <= hl.HEADLINE_MAX_CHARS
+    _, n, _ = hl.wrap_headline(text, ACCENT_ASS, hl.chars_per_line(
+        shared_safe_zone()))
+    assert n <= hl.HEADLINE_MAX_LINES
+
+
+def test_long_hook_trimmed_not_the_brand():
+    text = hl.headline_text(_preset(), [], 0.0, 5.0, "word " * 50)
+    assert text.startswith("ACME word") and text.endswith("…")
+    assert len(text) <= hl.HEADLINE_MAX_CHARS
+
+
+def test_no_space_before_punctuation_after_money():
+    out, _, _ = hl.wrap_headline("ACME won $10,000!", ACCENT_ASS, 20)
+    assert _plain(out) == "ACME won $10,000!"
+    assert out.endswith(f"{{\\c{ACCENT_ASS}}}$10,000{{\\r}}!")
+    out, _, _ = hl.wrap_headline("(10,000 dollars).", ACCENT_ASS, 20)
+    assert _plain(out) == "(10,000 dollars)."
+
+
+def test_negative_money_keeps_sign_and_colour():
+    ws = [Word(w="lost", start=0.2, end=0.4), Word(w="-$500", start=0.5,
+                                                    end=0.9)]
+    ass, head = hl.build_headline_ass(ws, 0.0, 3.0, _preset())
+    assert head == "ACME -$500"
+    assert f"{{\\c{ACCENT_ASS}}}-$500{{\\r}}" in ass
+    cap = _style_events(ass, "Cap")[-1][2]
+    assert f"{{\\c{ACCENT_ASS}}}-$500{{\\r}}" in cap
+
+
+def test_newline_in_word_cannot_start_a_new_line():
+    ws = [Word(w="hi\nDialogue: 0,0:00:00.00,0:00:09.00,Cap,,0,0,0,,X",
+               start=0.2, end=0.5),
+          Word(w="there\r\nStyle: Evil", start=0.6, end=0.9)]
+    for ass in (to_ass(group_words(ws, 0.0, 3.0)),
+                to_ass(group_words(ws, 0.0, 3.0), disclosure=("a\nb", 2.0),
+                       brand_overlay=("c\rd", 1.0)),
+                hl.build_headline_ass(ws, 0.0, 3.0, _preset())[0]):
+        lines = ass.splitlines()
+        events = lines[lines.index("[Events]") + 1:]
+        assert all(x.startswith(("Format:", "Dialogue:")) for x in events)
+        assert not any(x.lower().startswith("style: evil") for x in lines)
+        assert "\r" not in ass
+
+
 # --------------------------------------------------------------- render_job
 def _make_video(path: Path, dur=12):
     subprocess.run([

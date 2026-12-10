@@ -58,6 +58,41 @@ def test_find_money_negatives(text):
     assert find_money(text) == []
 
 
+@pytest.mark.parametrize("text", [
+    # "grand" followed by a word, or after a year (review round 1)
+    "the 1990 grand prix", "win the 2024 grand prize", "50 grand prize",
+    "100 grand slam", "2024 grand", "in 1999 grand.", "$50 grand prize",
+    # times
+    "10:30 dollars", "12:00 grand", "at 10:30 dollars", "$10:30",
+    # zero and leading zeros
+    "0 dollars", "$0", "00 grand", "05 dollars", "$007", "0.0 dollars",
+    # other dollars
+    "S$5", "A$5", "C$5", "HK$5", "NZ$10k", "AUD$5",
+])
+def test_find_money_review_negatives(text):
+    found = find_money(text)
+    if text == "$50 grand prize":     # the dollar amount itself still counts
+        assert [(m.text, m.value) for m in found] == [("$50", 50)]
+    else:
+        assert found == [], text
+
+
+@pytest.mark.parametrize("text,want,value,display", [
+    ("we won 50 grand!", "50 grand", 50_000, "$50K"),
+    ("50 grand, nice", "50 grand", 50_000, "$50K"),
+    ("2024 dollars", "2024 dollars", 2024, "$2024"),
+    ("lost -$500 there", "-$500", -500, "-$500"),
+    ("down −$1.2M", "−$1.2M", -1.2e6, "-$1.2M"),
+    ("US$5 tip", "US$5", 5, "$5"),
+    ("$0.50 spin", "$0.50", 0.5, "$0.50"),
+])
+def test_find_money_review_positives(text, want, value, display):
+    found = find_money(text)
+    assert [m.text for m in found] == [want]
+    assert math.isclose(found[0].value, value)
+    assert found[0].display == display
+
+
 def test_several_in_order_without_overlap():
     s = "from $500 to 10,000 dollars then $1.2M and 50 grand"
     assert _texts(s) == ["$500", "10,000 dollars", "$1.2M", "50 grand"]
@@ -125,5 +160,5 @@ def test_random_fuzz_never_raises():
         s = "".join(rnd.choice(alphabet) for _ in range(rnd.randint(0, 40)))
         for m in find_money(s):
             assert s[m.start:m.end] == m.text
-            assert m.value >= 0
+            assert m.value != 0
         contains_term(s, s[:5], [s[-3:], None, 7])

@@ -111,8 +111,11 @@ DISCLOSURE_FONT_SIZE = 40
 
 
 def ass_escape(text: str) -> str:
-    """Strip ASS override syntax from text placed in a Dialogue line."""
-    return text.replace("\\", "").replace("{", "(").replace("}", ")")
+    """Strip ASS override syntax from text placed in a Dialogue line. A CR
+    or LF becomes a space, so text can never start a new line of the file
+    (a forged Dialogue or Style line)."""
+    return (text.replace("\\", "").replace("{", "(").replace("}", ")")
+            .replace("\r", " ").replace("\n", " "))
 
 
 def ass_document(st: CaptionStyle, extra_styles: str,
@@ -138,6 +141,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 # F69: required on-screen brand, boxed, just above the caption line
 BRAND_FONT_SIZE = 56
+BRAND_PAD = 12               # opaque box padding of the Brand style
 
 
 def brand_margin_v(st: CaptionStyle) -> int:
@@ -147,18 +151,23 @@ def brand_margin_v(st: CaptionStyle) -> int:
 
 
 def fixed_overlays(st: CaptionStyle, disclosure: tuple[str, float] | None,
-                   brand_overlay: tuple[str, float] | None
+                   brand_overlay: tuple[str, float] | None,
+                   brand_top: int | None = None
                    ) -> tuple[str, list[str]]:
     """(style lines, events) for the disclosure (F57) and brand overlay
     (F69). Both live in the captions file so every fallback render keeps
-    them. Texts are expected sanitised; they are escaped again here."""
+    them. Texts are expected sanitised; they are escaped again here.
+    `brand_top` puts the brand top-centre at that margin (used under the
+    headline bar) instead of just above the captions."""
     styles, lines = "", []
     if disclosure:
         styles += _DISC_STYLE.format(font=st.font)
     if brand_overlay:
         styles += (f"Style: Brand,{st.font},{BRAND_FONT_SIZE},&H00FFFFFF,"
                    "&H000000FF,&H00000000,&HA0000000,-1,0,0,0,100,100,0,0,"
-                   f"3,12,0,2,60,60,{brand_margin_v(st)},1\n")
+                   f"3,{BRAND_PAD},0,"
+                   + (f"2,60,60,{brand_margin_v(st)}" if brand_top is None
+                      else f"8,60,60,{brand_top}") + ",1\n")
     if disclosure:
         text, dur = disclosure
         lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(dur)},"
