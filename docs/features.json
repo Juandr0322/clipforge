@@ -1475,7 +1475,7 @@
         "Profiles are YAML (campaigns/<name>.yaml), loaded with yaml.safe_load (never yaml.load), read as utf-8-sig; YAML implicit typing is caught by the strict validator (e.g. a bool where a string is expected is rejected with a fixed sentence)",
         "togi.yaml rpm: instagram 0.15, tiktok 0.12, shorts 0.108, ai_storytime_ig 0.15, text_meme 0.05"
       ],
-      "passes": false,
+      "passes": true,
       "notes": "P0-1. Plan: docs/plans/togi-campaign.md. Extends F57, no second campaign system: campaigns.json stays the only allowlist (sources live there because Dropbox links act like passwords and the workspace is git-ignored); the profile only says how clips are made and routed. JSON recommended over YAML (PyYAML is not a dependency; YAML implicit typing is the bug class LESSONS rejects) - open question O1. The existing --campaign flag selects the profile through the campaign; CLI changes wait for F74. Decisions 2026-12-10: O1 YAML (Diego), O2 ai_storytime_ig rpm 0.15, O3 brand_present is a soft strike."
     },
     {
@@ -1549,8 +1549,8 @@
         "brand_overlay=(text, seconds) draws the text from 0 to seconds via the captions ASS (fallback renders keep it) and adds value_adds {name: brand_overlay, applied: true}; one module-scoped render of the 12 s fixture with preset + overlay plays (video+audio streams)",
         "common/textmatch: find_money ('$10,000', '$10k', '10,000 dollars', '1.2 million dollars') and contains_term (word boundaries, case/accent folding, aliases) never raise on junk types (fuzz test)"
       ],
-      "passes": false,
-      "notes": "P0-4. Plan: docs/plans/togi-campaign.md. Generic code name headline_bar; the profile calls it togi_headline and supplies brand text, accent colour and headline template."
+      "passes": true,
+      "notes": "P0-4. Plan: docs/plans/togi-campaign.md. Generic code name headline_bar; the profile calls it togi_headline and supplies brand text, accent colour and headline template. Open nits: a year/bare number starting a range counts as money ('from 2020 to 2024 dollars'); '3 to 5 grand' misses the first figure."
     },
     {
       "id": "F70",
@@ -1570,7 +1570,7 @@
         "extract_frames(video, start, end, fps) extracts deterministic frames with ffmpeg into a temp dir under the job dir and deletes them; tested on a testsrc fixture",
         "requirements.txt only gains a commented optional line (pytesseract); the suite passes without it"
       ],
-      "passes": false,
+      "passes": true,
       "notes": "P0-5a. Plan: docs/plans/togi-campaign.md. Needs SPEC amendment A4."
     },
     {
