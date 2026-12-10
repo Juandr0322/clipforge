@@ -14,8 +14,8 @@ Rules, in this order:
    the profile says (TikTok refuses gambling content).
 2. Default: a clip goes only to accounts of its own kind. A main clip goes to
    "main" accounts; an ai_storytime or text_meme clip (by kind or flag) to
-   accounts of that kind. A matching profile rule with an only_* action
-   replaces this default ("unless a rule says otherwise").
+   accounts of that kind. Rules only narrow this; a matching rule widens
+   it only by naming the account (only_accounts) or its kind (only_kinds).
 3. Each profile rule whose if_flag is set (the clip's kind counts as a flag
    when it is one) narrows the allowed accounts: exclude_platforms,
    exclude_accounts, only_platforms, only_accounts, only_kinds. Every
@@ -109,10 +109,13 @@ def _reason(profile: Profile, active: tuple[str, ...], a: Account) -> str:
     if CASINO_FLAG in active and a.platform in CASINO_BLOCKED_PLATFORMS:
         return f"{CASINO_FLAG}: never on {a.platform}"
     rules = [r for r in profile.routing if r.if_flag in active]
-    rule_decides = any(act.startswith("only_")
-                       for r in rules for act, _ in r.actions)
+    # rules only narrow; the kind default is lifted for this account only
+    # when a matching rule names it (only_accounts) or its kind (only_kinds)
+    named = any((act == "only_kinds" and a.kind in vals)
+                or (act == "only_accounts" and a.id in vals)
+                for r in rules for act, vals in r.actions)
     clip_kinds = [f for f in active if f in SPECIAL_KINDS] or ["main"]
-    if not rule_decides and a.kind not in clip_kinds:
+    if not named and a.kind not in clip_kinds:
         return (f"clip is {' + '.join(clip_kinds)}; account posts "
                 f"{a.kind} clips only")
     for rule in rules:

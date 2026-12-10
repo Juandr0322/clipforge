@@ -74,6 +74,26 @@ def test_only_rule_overrides_the_kind_default():
                                                   "main_yt", "memes"]
 
 
+def test_only_platforms_rule_does_not_lift_the_kind_default():
+    # reels holds main_ig and the ai_storytime account; the rule must not
+    # send a main casino clip to the storytime or meme accounts
+    p = _profile(routing=[{"if_flag": "casino_footage",
+                           "only_platforms": ["reels", "shorts", "x"]}])
+    assert _allowed(["casino_footage"], profile=p) == ["main_ig", "main_yt"]
+    togi = load_profile("togi")
+    d = togi.to_json()
+    d["routing"] = [{"if_flag": "casino_footage",
+                     "only_platforms": ["reels", "shorts"]}]
+    p2 = parse_profile(d, "togi.yaml")
+    assert _allowed(["casino_footage"], profile=p2) == ["instagram", "shorts"]
+
+
+def test_only_accounts_naming_another_kind_widens():
+    p = _profile(routing=[{"if_flag": "casino_footage",
+                           "only_accounts": ["main_yt", "story"]}])
+    assert _allowed(["casino_footage"], profile=p) == ["main_yt", "story"]
+
+
 def test_bare_string_flag_is_one_flag():
     assert _allowed("casino_footage") == ["main_ig", "main_yt"]
     assert _allowed("text_meme") == ["memes"]
