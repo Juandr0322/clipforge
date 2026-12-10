@@ -1595,7 +1595,7 @@
         "missing input (no transcript, OCR unavailable, no proxy) -> that check 'skipped', never a crash; one test per check with mock engines"
       ],
       "passes": false,
-      "notes": "P0-5b. Plan: docs/plans/togi-campaign.md. Casino and text-meme results are routing flags, never deletions. Pipeline wiring in F74."
+      "notes": "P0-5b. Plan: docs/plans/togi-campaign.md. Casino and text-meme results are routing flags, never deletions. Pipeline wiring in F74. Open minors after review: dotted letters (f.u.c.k) not caught by blocklist; casinos not named in the profile slip through (betway.com, casino.guru, 'bonus code FREE100'); spinner.com hits on 'spin'. Mitigation: list partner/competitor casino names in the profile."
     },
     {
       "id": "F72",
