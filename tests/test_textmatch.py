@@ -1,0 +1,129 @@
+"""F69: shared money / term matcher (clipforge/common/textmatch.py)."""
+import math
+
+import pytest
+
+from clipforge.common.textmatch import contains_term, find_money, fold
+
+
+def _texts(s):
+    return [m.text for m in find_money(s)]
+
+
+@pytest.mark.parametrize("text,want,value", [
+    ("we won $10,000 tonight", "$10,000", 10_000),
+    ("$10k on one spin", "$10k", 10_000),
+    ("$10K", "$10K", 10_000),
+    ("that's $1.2M right there", "$1.2M", 1_200_000),
+    ("$1.2 million", "$1.2 million", 1_200_000),
+    ("$5 million dollars", "$5 million dollars", 5_000_000),
+    ("$500", "$500", 500),
+    ("$2.50 a spin", "$2.50", 2.5),
+    ("$ 300 bet", "$ 300", 300),
+    ("$50 grand", "$50 grand", 50_000),
+    ("10,000 dollars", "10,000 dollars", 10_000),
+    ("1,000,000 dollars", "1,000,000 dollars", 1_000_000),
+    ("1.2 million dollars", "1.2 million dollars", 1_200_000),
+    ("10k bucks", "10k bucks", 10_000),
+    ("fifty? no, 50 grand", "50 grand", 50_000),
+    ("3 billion USD", "3 billion USD", 3e9),
+    ("one dollar? 1 dollar", "1 dollar", 1),
+    ("WON 10,000 DOLLARS!", "10,000 DOLLARS", 10_000),
+])
+def test_find_money_forms(text, want, value):
+    found = find_money(text)
+    assert [m.text for m in found] == [want]
+    m = found[0]
+    assert text[m.start:m.end] == want
+    assert math.isclose(m.value, value)
+    assert m.display.startswith("$")
+
+
+@pytest.mark.parametrize("text,display", [
+    ("$10,000", "$10,000"), ("10,000 dollars", "$10,000"),
+    ("$10k", "$10K"), ("$1.2M", "$1.2M"), ("50 grand", "$50K"),
+    ("1.2 million dollars", "$1.2 million"), ("3 billion bucks", "$3 billion"),
+])
+def test_display(text, display):
+    assert find_money(text)[0].display == display
+
+
+@pytest.mark.parametrize("text", [
+    "", "no money here", "10,000 people watched", "a million views",
+    "100", "$", "$$", "$abc", "dollars", "1.2 million", "10k followers",
+    "USD", "the 1990s", "$,", "$.5", "10 dollarsign", "grand prize",
+    "page 10,000", "1,0000 dollars",
+])
+def test_find_money_negatives(text):
+    assert find_money(text) == []
+
+
+def test_several_in_order_without_overlap():
+    s = "from $500 to 10,000 dollars then $1.2M and 50 grand"
+    assert _texts(s) == ["$500", "10,000 dollars", "$1.2M", "50 grand"]
+    spans = [(m.start, m.end) for m in find_money(s)]
+    assert spans == sorted(spans)
+    assert all(a[1] <= b[0] for a, b in zip(spans, spans[1:]))
+
+
+def test_dollar_amount_not_double_counted_with_unit():
+    assert _texts("$10,000 dollars") == ["$10,000 dollars"]
+
+
+def test_trailing_punctuation():
+    assert _texts("we won $10,000.") == ["$10,000"]
+    assert _texts("$10k, nice") == ["$10k"]
+
+
+# ------------------------------------------------------------ terms
+@pytest.mark.parametrize("text,term,aliases,want", [
+    ("shout out to ACME tonight", "acme", (), True),
+    ("acmes are great", "acme", (), False),
+    ("superacme", "acme", (), False),
+    ("ACME!", "acme", (), True),
+    ("Café Olé is here", "cafe ole", (), True),
+    ("cafe   OLE", "Café Olé", (), True),
+    ("say ackmee loud", "acme", ("ackmee", "ak me"), True),
+    ("say ak me loud", "acme", ("ackmee", "ak me"), True),
+    ("nothing", "acme", ("ackmee",), False),
+    ("x", "", (), False),
+    ("", "acme", (), False),
+    ("$10k bonus", "$10k", (), True),
+    ("İSTANBUL", "istanbul", (), True),
+])
+def test_contains_term(text, term, aliases, want):
+    assert contains_term(text, term, aliases) is want
+
+
+def test_fold():
+    assert fold("  Ça  VA\tBien ") == "ca va bien"
+    assert fold(None) == ""
+
+
+# ------------------------------------------------------------ fuzz
+JUNK = [None, 0, 1.5, float("nan"), float("inf"), True, b"$10k", ["$10k"],
+        {"a": "$10k"}, ("$10k",), object(), "\x00\ud800$1‮0k",
+        "$" * 10_000, "9" * 5000 + " dollars", "1," * 5000 + "000 dollars",
+        "{\\b1}$10k", "x" * 300_000 + " $10k"]
+
+
+@pytest.mark.parametrize("junk", JUNK, ids=range(len(JUNK)))
+def test_never_raises(junk):
+    for m in find_money(junk):
+        assert isinstance(m.text, str) and isinstance(m.value, float)
+    assert isinstance(contains_term(junk, "acme"), bool)
+    assert isinstance(contains_term("acme", junk), bool)
+    assert contains_term("acme", "zzz", junk) in (True, False)
+    assert isinstance(fold(junk), str)
+
+
+def test_random_fuzz_never_raises():
+    import random
+    rnd = random.Random(69)
+    alphabet = "$0123456789,. kKmMbgrandollarsbucksUSD\n\t{}\\é"
+    for _ in range(2000):
+        s = "".join(rnd.choice(alphabet) for _ in range(rnd.randint(0, 40)))
+        for m in find_money(s):
+            assert s[m.start:m.end] == m.text
+            assert m.value >= 0
+        contains_term(s, s[:5], [s[-3:], None, 7])
