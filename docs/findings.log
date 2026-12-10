@@ -85,3 +85,6 @@
 2026-12-10 | F69 | reviewer | minor | (round 2) long brand wider than safe zone; last event can end past clip duration
 2026-12-10 | F68 | reviewer | major-deferred | refine re-stretches capped clips past profile max_sec (60 -> 75 s); moved to F74 with refine.py in its area and a new acceptance criterion
 2026-12-10 | F68 | reviewer | minor | max_sec below MIN_CLIP_SEC not clamped; '"' in examples not escaped; over-broad question words
+2026-12-10 | F71 | reviewer | major | skipped casino check (OCR off by default, or doomed clip) left tiktok allowed; now fails closed via casino_unverified
+2026-12-10 | F71 | reviewer | major | URL regex matched normal sentences ("I'm in. Me too"); perceptual-hash storytime tail never matched 9:16 crops and scanned every proxy frame
+2026-12-10 | F71 | reviewer | minor | promo-code regex too broad; "stake"/"shuffle" common words; inputs_hash missed OCR availability/proxy/video; classifier junk treated as fail; clip duration from segments
