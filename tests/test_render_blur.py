@@ -28,8 +28,8 @@ from clipforge.render import render as R
 from clipforge.render.overlays import ZoomSpec
 from clipforge.render.render import (
     BLUR_MAX_BOXES, BLUR_MIN_PX, BlurBox, CropGeometry, RenderError,
-    blur_boxes_for_clip, blur_filter, build_filtergraph, render_clip,
-    verify_render,
+    blur_boxes_for_clip, blur_filter, build_filtergraph, plan_blur_boxes,
+    render_clip, verify_render,
 )
 
 REPO = Path(__file__).resolve().parents[1]
@@ -159,14 +159,36 @@ def test_boxes_clamped_to_frame_and_clip_time():
 @pytest.mark.parametrize("raw", [
     _box(0.1, 0.1, 0.0, 0.2),             # zero width
     _box(0.1, 0.1, -0.1, 0.2),            # negative width
-    _box(0.1, 0.1, 0.001, 0.2),           # under BLUR_MIN_PX
     _box(1.5, 0.1, 0.2, 0.2),             # off the frame
+    _box(0.1, 0.1, 0.2, 0.2, t0=12, t1=11),   # t1 < t0
+    {"t0": 10.0, "t1": 11.0},             # no box at all
+    {"t0": "10", "t1": 11.0, "box": [0.1, 0.1, 0.2, 0.2]},
+    "junk",
+])
+def test_junk_in_clip_boxes_are_counted_as_skipped(raw):
+    assert plan_blur_boxes([raw], 1920, 1080, 10.0, 5.0) == ([], 1)
+
+
+@pytest.mark.parametrize("raw", [
     _box(0.1, 0.1, 0.2, 0.2, t0=1, t1=5),     # before the clip
     _box(0.1, 0.1, 0.2, 0.2, t0=20, t1=30),   # after the clip
-    _box(0.1, 0.1, 0.2, 0.2, t0=12, t1=11),   # t1 < t0
 ])
-def test_empty_or_outside_boxes_skipped(raw):
-    assert blur_boxes_for_clip([raw], 1920, 1080, 10.0, 5.0) == []
+def test_boxes_outside_the_clip_time_are_not_needed(raw):
+    assert plan_blur_boxes([raw], 1920, 1080, 10.0, 5.0) == ([], 0)
+
+
+def test_thin_boxes_grow_to_the_minimum_centred():
+    # 2 px wide at x=100: grows to 8 px around its centre
+    b = plan_blur_boxes([{"t0": 10, "t1": 11, "box_px": [100, 50, 2, 30]}],
+                        1920, 1080, 10.0, 5.0)
+    assert b == ([BlurBox(96, 50, BLUR_MIN_PX, 30, 0.0, 1.0)], 0)
+    # at the frame edge it grows inwards, never off the frame
+    b = plan_blur_boxes([{"t0": 10, "t1": 11, "box_px": [1919, 1079, 1, 1]}],
+                        1920, 1080, 10.0, 5.0)[0]
+    assert b == [BlurBox(1912, 1072, 8, 8, 0.0, 1.0)]
+    b = plan_blur_boxes([_box(0.0, 0.0, 0.0005, 0.0005)], 1920, 1080, 10.0,
+                        5.0)[0]
+    assert b == [BlurBox(0, 0, 8, 8, 0.0, 2.0)]
 
 
 def test_touching_boxes_merged_and_far_ones_kept():
@@ -219,7 +241,8 @@ def test_fuzz_never_raises_and_graph_is_sane():
         w, h = rng.choice([(1920, 1080), (1921, 1081), (640, 360)])
         if rng.random() < 0.1:
             raw = _junk(rng)
-        boxes = blur_boxes_for_clip(raw, w, h, 10.0, 5.0)
+        boxes, skipped = plan_blur_boxes(raw, w, h, 10.0, 5.0)
+        assert isinstance(skipped, int) and skipped >= 0
         assert len(boxes) <= BLUR_MAX_BOXES
         for b in boxes:
             assert all(isinstance(v, int) and v % 2 == 0
@@ -245,20 +268,30 @@ def test_bad_arguments_give_no_boxes(args):
     assert blur_boxes_for_clip(*args) == []
 
 
+def test_more_entries_than_read_are_skipped():
+    raw = [_box(0.1, 0.1, 0.1, 0.1)] * 300
+    boxes, skipped = plan_blur_boxes(raw, 1920, 1080, 10.0, 5.0)
+    assert len(boxes) == 1 and skipped == 300 - 256
+
+
 def test_blur_runs_before_crop_and_stack(tmp_path):
     bv = blur_filter([BlurBox(100, 50, 200, 100, 1.0, 2.5)])
+    on = "enable='between(t,1.000,2.500)'"
     assert bv == ("split=2[bz0m][bz0s];[bz0s]crop=200:100:100:50,"
-                  "boxblur=20:2[bz0b];[bz0m][bz0b]overlay=100:50:"
-                  "enable='between(t,1.000,2.500)'")
+                  "scale=8:4:flags=area,scale=200:100:flags=neighbor,"
+                  f"boxblur=20:2:{on}[bz0b];[bz0m][bz0b]overlay=100:50:{on}")
     stack = _stack_vf(tmp_path)
     for name, (w, h, mode, kw) in _cases(stack).items():
         g = _graph(R, w, h, mode, {**kw, "blur_vf": bv})
         assert g == bv + "," + PORTS_8100[name], name
 
 
-def test_small_box_radius_fits_chroma():
+def test_small_box_is_still_pixelized_hard():
+    """Minimum strength: even an 8 px box is cut to 2 blocks across, and
+    boxblur keeps under the chroma limit."""
     g = blur_filter([BlurBox(0, 0, 8, 40, 0.0, 1.0)])
-    assert "boxblur=1:2" in g
+    assert "scale=2:10:flags=area,scale=8:40:flags=neighbor" in g
+    assert "boxblur=1:2:enable=" in g
 
 
 def _ffmpeg_null(src_args, vf):
@@ -491,7 +524,8 @@ def test_junk_compliance_file_never_fails_render(job, fake_render, junk):
     assert m.stage.value == "rendered"
     assert all("blur_vf" not in kw for kw in fake_render)
     for rows in _blur_rows(job):
-        assert rows == [{"name": "logo_blur", "applied": False,
+        assert rows == [{"name": "logo_blur", "required": True,
+                         "applied": False,
                          "reason": "compliance.json is unreadable or "
                                    "invalid; nothing blurred"}]
 
@@ -508,6 +542,7 @@ def test_junk_boxes_no_blur_with_note(job, fake_render, boxes):
     assert all("blur_vf" not in kw for kw in fake_render)
     for rows in _blur_rows(job):
         assert len(rows) == 1 and rows[0]["applied"] is False
+        assert rows[0]["required"] is True and rows[0]["skipped"] >= 1
 
 
 def test_compliance_for_another_cut_is_ignored(job, fake_render):
@@ -536,9 +571,11 @@ def test_boxes_reach_render_clip_and_report(job, fake_render):
         assert kw["blur_vf"] == want and want.count("overlay=") == 2
         assert "between(t,0.000," in want
     for rows in _blur_rows(job):
-        assert rows == [{"name": "logo_blur", "applied": True,
+        assert rows == [{"name": "logo_blur", "required": True,
+                         "applied": True,
                          "reason": "compliance boxes blurred on the source "
-                                   "frame", "boxes": 2, "flagged": 3}]
+                                   "frame", "boxes": 2, "flagged": 3,
+                         "skipped": 0}]
 
 
 def test_blur_failure_falls_back_without_blur(job, monkeypatch):
@@ -561,6 +598,12 @@ def test_blur_failure_falls_back_without_blur(job, monkeypatch):
         assert rows[0]["applied"] is False
         assert rows[0]["reason"] == ("the blurred render failed; rendered "
                                      "without blur")
+        assert rows[0]["required"] is True
+    for c in _clips(job):
+        rep = json.loads((job / "renders" / f"clip_{c.id:03d}.report.json")
+                         .read_text(encoding="utf-8"))
+        assert rep["audio_layer"]["reason"] == (
+            "the blurred render failed; plain cut used without added audio")
 
 
 def test_real_render_job_with_blur(job):
@@ -585,3 +628,171 @@ def test_every_box_size_is_valid_for_ffmpeg(w, h):
                       "testsrc=duration=0.2:size=640x360:rate=10,"
                       "format=yuv420p"], g)
     assert p.returncode == 0, p.stderr[-400:]
+
+
+# ------------------------------------------------ required vs applied (F72)
+def test_nothing_flagged_is_not_required(job, fake_render):
+    _write_compliance(job, _compliance(job))          # no blur action
+    _render(job)
+    assert all("blur_vf" not in kw for kw in fake_render)
+    for rows in _blur_rows(job):
+        assert rows[0]["required"] is False and rows[0]["applied"] is False
+        assert rows[0]["reason"] == "no boxes flagged for this clip"
+
+
+def test_partly_junk_boxes_blur_the_rest_but_not_applied(job, fake_render):
+    _write_compliance(job, _compliance(job, lambda c: [
+        _box(0.1, 0.1, 0.2, 0.2, c.start, c.end),
+        {"t0": c.start, "t1": c.end, "box": [0.5, 0.5, float("nan"), 1]}]))
+    _render(job)
+    assert all(kw["blur_vf"].count("overlay=") == 1 for kw in fake_render)
+    for rows in _blur_rows(job):
+        r = rows[0]
+        assert (r["required"], r["applied"], r["boxes"], r["skipped"]) \
+            == (True, False, 1, 1)
+
+
+def _profile(monkeypatch, casino_terms):
+    import types
+    import clipforge.campaigns.profile as prof
+    monkeypatch.setattr(prof, "read_job_profile", lambda jd: types
+                        .SimpleNamespace(casino_terms=casino_terms))
+
+
+def test_missing_compliance_with_casino_profile_is_required(
+        job, fake_render, monkeypatch):
+    _profile(monkeypatch, {"names": ["stake"]})
+    _render(job)
+    assert all("blur_vf" not in kw for kw in fake_render)
+    for rows in _blur_rows(job):
+        assert rows == [{"name": "logo_blur", "required": True,
+                         "applied": False, "reason": "compliance missing"}]
+
+
+def test_missing_compliance_with_profile_without_casino_terms(
+        job, fake_render, monkeypatch):
+    _profile(monkeypatch, None)
+    _render(job)
+    assert all(r == [] for r in _blur_rows(job))
+
+
+def test_num_survives_huge_ints():
+    from clipforge.render.run import _brand_overlay, _num, _pick_time
+    assert _num(10 ** 400) is False and _num(-10 ** 400) is False
+    assert _brand_overlay(("BRAND", 10 ** 400)) is None
+    assert _pick_time(10 ** 400, 10 ** 400, 0.0, 5.0) == (None, True)
+
+
+# ------------------------------------------------------ F64 hand edits
+@pytest.fixture
+def edit_env(job, monkeypatch):
+    """render_edit with ffmpeg stubbed: each piece writes a stand-in file
+    and records its render_clip kwargs."""
+    import clipforge.edit as he
+    import clipforge.render.render as rr
+    import types
+    env = types.SimpleNamespace(calls=[], fail_blur=False)
+
+    def fake_render_clip(norm, out, a, b, crop, **kw):
+        env.calls.append((a, b, kw))
+        if kw.get("blur_vf") and env.fail_blur:
+            raise RenderError("boom")
+        Path(out).write_bytes(b"x")
+
+    def fake_concat(pieces, out, workdir):
+        Path(out).write_bytes(b"x")
+
+    monkeypatch.setattr(rr, "render_clip", fake_render_clip)
+    monkeypatch.setattr(rr, "verify_render", lambda *a, **kw: None)
+    monkeypatch.setattr(he, "_concat", fake_concat)
+    for c in _clips(job):
+        v = job / "renders" / f"clip_{c.id:03d}.mp4"
+        if not v.exists():
+            v.write_bytes(b"auto")
+        he.auto_path(job, c.id).unlink(missing_ok=True)
+        he.edit_path(job, c.id).unlink(missing_ok=True)
+    (job / "compliance.json").unlink(missing_ok=True)
+    return env
+
+
+def _edit_ranges(job, ranges):
+    import clipforge.edit as he
+    c = _clips(job)[0]
+    return c, he.Edit(clip_id=c.id, ranges=ranges(c), captions_on=False)
+
+
+def _row(job, cid):
+    rep = json.loads((job / "renders" / f"clip_{cid:03d}.report.json")
+                     .read_text(encoding="utf-8"))
+    rows = [e for e in rep["value_adds"] if e["name"] == "logo_blur"]
+    assert len(rows) <= 1
+    return rows[0] if rows else None
+
+
+def test_edit_pieces_get_their_own_blur(job, edit_env, fake_render):
+    import clipforge.edit as he
+    def boxes(c):
+        return [_box(0.1, 0.1, 0.2, 0.2, c.start, c.start + 1.0),
+                _box(0.6, 0.6, 0.2, 0.2, c.end - 1.0, c.end)]
+    _write_compliance(job, _compliance(job, boxes))
+    _render(job)                                  # pipeline row: applied
+    c, e = _edit_ranges(job, lambda c: [(c.start, c.start + 2.0),
+                                        (c.end - 2.0, c.end)])
+    auto = _row(job, c.id)
+    assert auto["applied"] is True
+    he.render_edit(job, e)
+    (a0, b0, k0), (a1, b1, k1) = edit_env.calls
+    # each piece blurs only its own box, at piece-relative times
+    assert k0["blur_vf"] == blur_filter(blur_boxes_for_clip(
+        boxes(c), 640, 360, a0, b0 - a0))
+    assert k1["blur_vf"] == blur_filter(blur_boxes_for_clip(
+        boxes(c), 640, 360, a1, b1 - a1))
+    assert "between(t,0.000,1.000)" in k0["blur_vf"]
+    assert "between(t,1.000,2.000)" in k1["blur_vf"]
+    row = _row(job, c.id)
+    assert (row["required"], row["applied"], row["boxes"], row["pieces"],
+            row["edit"]) == (True, True, 2, 2, True)
+    assert row["auto"] == auto
+    he.reset_edit(job, c.id)
+    assert _row(job, c.id) == auto
+
+
+def test_edit_blur_failure_falls_back_and_is_not_applied(job, edit_env,
+                                                         fake_render):
+    import clipforge.edit as he
+    _write_compliance(job, _compliance(job, lambda c: [
+        _box(0.1, 0.1, 0.2, 0.2, c.start, c.end)]))
+    _render(job)
+    edit_env.fail_blur = True
+    c, e = _edit_ranges(job, lambda c: [(c.start, c.end)])
+    he.render_edit(job, e)
+    assert edit_env.calls[-1][2]["blur_vf"] is None
+    row = _row(job, c.id)
+    assert row["required"] is True and row["applied"] is False
+    assert row["reason"] == "the blurred render failed; rendered without blur"
+
+
+def test_edit_outside_the_checked_window_is_not_applied(job, edit_env,
+                                                        fake_render):
+    import clipforge.edit as he
+    _write_compliance(job, _compliance(job, lambda c: [
+        _box(0.1, 0.1, 0.2, 0.2, c.start, c.end)]))
+    _render(job)
+    c, e = _edit_ranges(job, lambda c: [(max(0.0, c.start - 2.0), c.end)])
+    if e.ranges[0][0] >= c.start - 0.05:
+        pytest.skip("clip starts at 0: no room before it")
+    he.render_edit(job, e)
+    row = _row(job, c.id)
+    assert row["required"] is True and row["applied"] is False
+    assert row["reason"] == "the edit reaches outside the clip compliance " \
+                            "checked"
+
+
+def test_edit_without_compliance_or_profile_writes_no_row(job, edit_env,
+                                                          fake_render):
+    import clipforge.edit as he
+    _render(job)
+    c, e = _edit_ranges(job, lambda c: [(c.start, c.end)])
+    he.render_edit(job, e)
+    assert _row(job, c.id) is None
+    assert all(kw.get("blur_vf") is None for _, _, kw in edit_env.calls)

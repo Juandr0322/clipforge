@@ -256,6 +256,7 @@ def render_edit(job_dir: Path, edit: Edit, layout=None,
     from clipforge.campaigns import DISCLOSURE_MAX_CHARS
     from clipforge.render.render import (RenderError, make_contact_sheet,
                                          render_clip, verify_render)
+    from clipforge.render.run import blur_fallback_row, plan_blur
     from clipforge.review.store import replace_with_retry
 
     job_dir = Path(job_dir)
@@ -278,6 +279,7 @@ def render_edit(job_dir: Path, edit: Edit, layout=None,
     work = renders / f".edit_{clip.id:03d}_{uuid.uuid4().hex[:8]}"
     work.mkdir()
     used_face = False
+    blur_rows: list = []
     try:
         pieces = []
         for i, (a, b) in enumerate(edit.ranges):
@@ -296,15 +298,30 @@ def render_edit(job_dir: Path, edit: Edit, layout=None,
                       fps=m.ingest.normalized_fps, ass_path=ass,
                       workdir=work)
             pc = piece_crop(crop, clip.start, a, b)
-            try:
-                render_clip(norm, out, a, b, pc, stack_vf=stack_vf, **kw)
-                verify_render(out, b - a)
-            except RenderError:
-                if stack_vf is None:
-                    raise
-                used_face = True        # same fallback as the pipeline
-                render_clip(norm, out, a, b, pc, **kw)
-                verify_render(out, b - a)
+            # F73: the compliance boxes of this piece's source window
+            blur_vf, row = plan_blur(job_dir, clip, kw["src_w"],
+                                     kw["src_h"], window=(a, b))
+            # same fallbacks as the pipeline: stacked, face crop, no blur
+            tries = [(stack_vf, blur_vf)]
+            if stack_vf is not None:
+                tries.append((None, blur_vf))
+            if blur_vf is not None:
+                tries.append((None, None))
+            for j, (svf, bvf) in enumerate(tries):
+                try:
+                    render_clip(norm, out, a, b, pc, stack_vf=svf,
+                                blur_vf=bvf, **kw)
+                    verify_render(out, b - a)
+                except RenderError:
+                    if j == len(tries) - 1:
+                        raise
+                    continue
+                used_face = used_face or (stack_vf is not None
+                                          and svf is None)
+                if row is not None and blur_vf is not None and bvf is None:
+                    row = blur_fallback_row(row)
+                break
+            blur_rows.append(row)
             pieces.append(out)
         joined = work / "joined.mp4"
         if len(pieces) == 1:
@@ -337,6 +354,7 @@ def render_edit(job_dir: Path, edit: Edit, layout=None,
                "reason": "hand edit; extras are not re-applied yet"}
     try:
         update_section(job_dir, clip.id, "edit", section)
+        _record_edit_blur(job_dir, clip.id, blur_rows)
     except (OSError, ValueError):
         print(f"[edit] clip {clip.id}: report not updated")
     try:
@@ -345,6 +363,78 @@ def render_edit(job_dir: Path, edit: Edit, layout=None,
     except (RenderError, OSError, subprocess.SubprocessError):
         print(f"[edit] clip {clip.id}: QA sheet not updated")
     return section
+
+
+def edit_blur_row(rows: list, previous: dict | None) -> dict | None:
+    """One logo_blur row for an edited clip from its pieces' rows (F73).
+    None when no piece has one (no compliance.json and no casino profile).
+    Applied only when every piece that needs a blur got it; `auto` keeps
+    the pipeline render's row so reset_edit can bring it back."""
+    rows = [r for r in rows if r is not None]
+    if not rows:
+        return None
+    required = any(r["required"] for r in rows)
+    bad = [r for r in rows if r["required"] and not r["applied"]]
+    applied = required and not bad
+    row = {"name": "logo_blur", "required": required, "applied": applied,
+           "reason": bad[0]["reason"] if bad else
+           "compliance boxes blurred on each kept piece" if applied
+           else rows[0]["reason"],
+           "boxes": sum(r.get("boxes", 0) for r in rows),
+           "skipped": sum(r.get("skipped", 0) for r in rows),
+           "pieces": len(rows), "edit": True}
+    auto = previous
+    if isinstance(previous, dict) and previous.get("edit"):
+        auto = previous.get("auto")     # an earlier edit: keep its auto row
+    if isinstance(auto, dict):
+        row["auto"] = auto
+    return row
+
+
+def _value_adds(job_dir: Path, clip_id: int) -> list:
+    from clipforge.quality.report import load_report
+    rep = load_report(job_dir, clip_id)
+    va = rep.value_adds if rep is not None else None
+    return list(va) if isinstance(va, list) else []
+
+
+def _blur_of(entries: list) -> dict | None:
+    return next((e for e in entries if isinstance(e, dict)
+                 and e.get("name") == "logo_blur"), None)
+
+
+def _record_edit_blur(job_dir: Path, clip_id: int, rows: list) -> None:
+    """Replace the clip's logo_blur value_adds row with the edit's."""
+    from clipforge.quality.report import update_section
+    from clipforge.review.store import job_lock
+    with job_lock(job_dir):
+        entries = _value_adds(job_dir, clip_id)
+        old = _blur_of(entries)
+        row = edit_blur_row(rows, old)
+        if row is None:
+            if old is None:
+                return
+            # the cut had a row but its compliance.json is gone now
+            row = edit_blur_row([{"required": True, "applied": False,
+                                  "reason": "compliance missing"}], old)
+        entries = [e for e in entries if e is not old]
+        entries.append(row)
+        update_section(job_dir, clip_id, "value_adds", entries)
+
+
+def _restore_auto_blur(job_dir: Path, clip_id: int) -> None:
+    """After a reset: the pipeline render's logo_blur row comes back."""
+    from clipforge.quality.report import update_section
+    from clipforge.review.store import job_lock
+    with job_lock(job_dir):
+        entries = _value_adds(job_dir, clip_id)
+        old = _blur_of(entries)
+        if old is None or not old.get("edit"):
+            return
+        entries = [e for e in entries if e is not old]
+        if isinstance(old.get("auto"), dict):
+            entries.append(old["auto"])
+        update_section(job_dir, clip_id, "value_adds", entries)
 
 
 def reset_edit(job_dir: Path, clip_id: int) -> None:
@@ -367,6 +457,7 @@ def reset_edit(job_dir: Path, clip_id: int) -> None:
         update_section(job_dir, clip_id, "edit",
                        {"applied": False, "reason": "reset to the automatic "
                         "cut"})
+        _restore_auto_blur(job_dir, clip_id)
     except (OSError, ValueError):
         print(f"[edit] clip {clip_id}: report not updated")
 

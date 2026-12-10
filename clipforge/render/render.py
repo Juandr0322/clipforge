@@ -35,7 +35,7 @@ TARGET_LUFS = -14.0
 
 # F73 logo blur: at most this many boxes reach the graph (more are merged),
 # at most BLUR_MAX_INPUT are read, and a box smaller than BLUR_MIN_PX on a
-# side is skipped (boxblur needs a radius >= 1 on the half-size chroma).
+# side grows to it (boxblur needs a radius >= 1 on the half-size chroma).
 BLUR_MAX_BOXES = 8
 BLUR_MAX_INPUT = 256
 BLUR_MIN_PX = 8
@@ -138,7 +138,7 @@ class BlurBox:
                 and self.t0 <= o.t1 and o.t0 <= self.t1)
 
 
-def _finite(v) -> bool:
+def finite_number(v) -> bool:
     """A real number that fits a float (a huge int overflows isfinite)."""
     if not isinstance(v, (int, float)) or isinstance(v, bool):
         return False
@@ -150,48 +150,60 @@ def _finite(v) -> bool:
 
 def _quad(v) -> list[float] | None:
     if isinstance(v, (list, tuple)) and len(v) == 4 \
-            and all(_finite(n) for n in v):
+            and all(finite_number(n) for n in v):
         return [float(n) for n in v]
     return None
 
 
 def _span(a: float, b: float, size: int) -> tuple[int, int] | None:
-    """[a, b) in pixels clamped to [0, size], widened to even edges; None
-    when nothing is left."""
+    """[a, b) in pixels clamped to [0, size] with even edges; a span under
+    BLUR_MIN_PX grows to it, centred and kept inside the frame. None when
+    nothing of it is on the frame."""
     top = _even(size)
     lo = max(0.0, min(a, float(top)))
     hi = max(0.0, min(b, float(top)))
+    if hi <= lo:
+        return None
     lo_i = _even(math.floor(lo))
     hi_i = min(top, math.ceil(hi) + (math.ceil(hi) % 2))
     if hi_i - lo_i < BLUR_MIN_PX:
-        return None
+        mid = (lo_i + hi_i) // 2
+        lo_i = max(0, min(_even(mid - BLUR_MIN_PX // 2), top - BLUR_MIN_PX))
+        hi_i = lo_i + BLUR_MIN_PX
     return lo_i, hi_i
 
 
-def blur_boxes_for_clip(raw, src_w: int, src_h: int, clip_start: float,
-                        duration: float) -> list[BlurBox]:
-    """compliance.json blur_boxes entries -> validated BlurBoxes for one
-    clip. Each entry is {"t0", "t1" (absolute source seconds), "box"
-    (0..1 of the frame) and/or "box_px" (source pixels)}; `box` wins. Junk
-    (wrong types, NaN/inf, bools, empty or off-frame boxes, times outside
-    the clip) is skipped, never raised. Touching boxes are merged, then
-    the closest pairs are merged until at most BLUR_MAX_BOXES remain."""
-    if not isinstance(raw, list) or not _finite(clip_start) \
-            or not _finite(duration) or duration <= 0 \
+def plan_blur_boxes(raw, src_w: int, src_h: int, clip_start: float,
+                    duration: float) -> tuple[list[BlurBox], int]:
+    """compliance.json blur_boxes entries -> (validated BlurBoxes for one
+    clip or piece, skipped). Each entry is {"t0", "t1" (absolute source
+    seconds), "box" (0..1 of the frame) and/or "box_px" (source pixels)};
+    `box` wins. An entry whose times fall outside [clip_start, clip_start +
+    duration] is dropped as not needed; any other entry that cannot be
+    used (wrong types, NaN/inf, bools, empty or off-frame boxes, past
+    BLUR_MAX_INPUT) counts in `skipped`. Never raises. Touching boxes are
+    merged, then the closest pairs until at most BLUR_MAX_BOXES remain."""
+    if not isinstance(raw, list):
+        return [], 1
+    if not finite_number(clip_start) \
+            or not finite_number(duration) or duration <= 0 \
             or not (isinstance(src_w, int) and isinstance(src_h, int)) \
             or src_w < BLUR_MIN_PX or src_h < BLUR_MIN_PX:
-        return []
+        return [], len(raw)
     boxes: list[BlurBox] = []
+    skipped = max(0, len(raw) - BLUR_MAX_INPUT)
     for item in raw[:BLUR_MAX_INPUT]:
         if not isinstance(item, dict):
+            skipped += 1
             continue
         t0, t1 = item.get("t0"), item.get("t1")
-        if not (_finite(t0) and _finite(t1)):
+        if not (finite_number(t0) and finite_number(t1)) or t1 < t0:
+            skipped += 1
             continue
         r0 = max(0.0, float(t0) - clip_start)
         r1 = min(float(duration), float(t1) - clip_start)
         if r1 <= r0:
-            continue
+            continue                    # outside this clip: not needed
         q = _quad(item.get("box"))
         if q is not None:
             x0, y0 = q[0] * src_w, q[1] * src_h
@@ -199,12 +211,13 @@ def blur_boxes_for_clip(raw, src_w: int, src_h: int, clip_start: float,
         else:
             q = _quad(item.get("box_px"))
             if q is None:
+                skipped += 1
                 continue
             x0, y0, x1, y1 = q[0], q[1], q[0] + q[2], q[1] + q[3]
-        if not (x1 > x0 and y1 > y0):
-            continue
-        sx, sy = _span(x0, x1, src_w), _span(y0, y1, src_h)
+        sx = _span(x0, x1, src_w) if x1 > x0 else None
+        sy = _span(y0, y1, src_h) if y1 > y0 else None
         if sx is None or sy is None:
+            skipped += 1
             continue
         boxes.append(BlurBox(sx[0], sy[0], sx[1] - sx[0], sy[1] - sy[0],
                              round(r0, 3), round(r1, 3)))
@@ -236,25 +249,42 @@ def blur_boxes_for_clip(raw, src_w: int, src_h: int, clip_start: float,
             boxes = [b for k, b in enumerate(boxes) if k not in (i, j)]
             boxes.append(u)
     boxes.sort(key=lambda b: (b.t0, b.y, b.x))
-    return boxes
+    return boxes, skipped
+
+
+def blur_boxes_for_clip(raw, src_w: int, src_h: int, clip_start: float,
+                        duration: float) -> list[BlurBox]:
+    """plan_blur_boxes without the skipped count."""
+    return plan_blur_boxes(raw, src_w, src_h, clip_start, duration)[0]
+
+
+def _cells(side: int, block: int) -> int:
+    n = max(2, math.ceil(side / block))
+    return n + n % 2
 
 
 def blur_filter(boxes: list[BlurBox]) -> str | None:
-    """A -vf chain (one input, one output; labels stay inside) that blurs
-    each box on the source frame between its t0 and t1. None without
-    boxes."""
+    """A -vf chain (one input, one output; labels stay inside) that hides
+    each box on the source frame between its t0 and t1: pixelized to
+    blocks of at least BLUR_MIN_PX // 2 px (at most about 4 blocks across
+    the short side, so even a small box is unreadable), then box-blurred.
+    None without boxes."""
     if not boxes:
         return None
     parts = []
     for i, b in enumerate(boxes):
+        on = f"enable='between(t,{b.t0:.3f},{b.t1:.3f})'"
+        block = max(BLUR_MIN_PX // 2, min(b.w, b.h) // 4)
         # strictly under a quarter of the side: the half-size chroma plane
         # needs radius < its side / 2
         r = max(1, min(BLUR_MAX_RADIUS, (min(b.w, b.h) - 1) // 4))
         parts.append(
             f"split=2[bz{i}m][bz{i}s];"
-            f"[bz{i}s]crop={b.w}:{b.h}:{b.x}:{b.y},boxblur={r}:2[bz{i}b];"
-            f"[bz{i}m][bz{i}b]overlay={b.x}:{b.y}:"
-            f"enable='between(t,{b.t0:.3f},{b.t1:.3f})'")
+            f"[bz{i}s]crop={b.w}:{b.h}:{b.x}:{b.y},"
+            f"scale={_cells(b.w, block)}:{_cells(b.h, block)}:flags=area,"
+            f"scale={b.w}:{b.h}:flags=neighbor,"
+            f"boxblur={r}:2:{on}[bz{i}b];"
+            f"[bz{i}m][bz{i}b]overlay={b.x}:{b.y}:{on}")
     return ",".join(parts)
 
 
