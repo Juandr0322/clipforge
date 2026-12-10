@@ -1448,6 +1448,351 @@
       ],
       "passes": false,
       "notes": "Built 2026-11-19. Not measured yet: burned-in caption style (needs OCR), zooms/punch-ins, music. Next: render settings from the profile (caption position, punch-in rate) and auto-adding Diego's own top performers from platform stats (C-section)."
+    },
+    {
+      "id": "F66",
+      "title": "Campaign profiles: campaigns.json entries may name a profile file (accounts, per-account rpm, required brand overlay, caption blocklist, hashtag sets, routing rules, highlight hints, caption preset) plus allowlisted intake sources; first profile campaigns/togi.yaml",
+      "priority": 52,
+      "area": [
+        "clipforge/campaigns/__init__.py",
+        "clipforge/campaigns/profile.py",
+        "clipforge/campaigns/routing.py",
+        "campaigns/togi.yaml",
+        "tests/test_campaign_profile.py",
+        "tests/test_routing.py",
+        "tests/fixtures/profiles/"
+      ],
+      "depends_on": [
+        "F57"
+      ],
+      "acceptance": [
+        "campaigns.json entries accept optional 'profile' (a file name in the repo's campaigns/ dir) and optional 'sources' (list of {kind: youtube, channel} or {kind: dropbox, url: https://www.dropbox.com/...}); every existing tests/test_campaigns.py test passes unchanged and an entry without them loads exactly as before",
+        "load_profile(name, directory) validates accounts (id, platform in POST_PLATFORMS, handle, kind main|ai_storytime|text_meme, rpm finite >= 0), required_overlay {text, within_sec 0<x<=10, spoken_aliases}, caption_blocklist, hashtags {niche, broad, min_total, max_total with 8 <= min <= max <= 12 and enough tags}, routing rules (known flags casino_footage|text_meme|ai_storytime, known accounts/platforms only), highlight {examples[{kind,text}], cue_terms, prefer_sec [lo,hi], max_sec}, caption_preset, casino_terms, gate, milestones; rejects NaN/Infinity, bools as numbers, unknown keys, secret-like keys (token, secret, password, cookie, api_key), a name that differs from the filename; reads utf-8-sig; every error names file + field (parametrized + fuzz test)",
+        "campaigns/togi.yaml loads: accounts instagram(reels, rpm 0.15), tiktok(0.12), shorts(0.108), ai_storytime_ig, text_meme(0.05); required_overlay 'TOGI' within 3 s; a routing rule casino_footage -> exclude tiktok; hashtag totals within 8-12; caption_preset label 'togi_headline' on base 'headline_bar'",
+        "route(profile, flags, kind, caption) is pure and deterministic: casino_footage -> no tiktok account; text_meme -> only the text_meme account; kind ai_storytime -> only ai_storytime accounts; combined flags apply all rules; each allowed account gets 8-12 unique hashtags, niche first; one test per rule",
+        "write_job_campaign snapshots the validated profile into campaign.json ('profile' key); read_job_profile(job_dir) returns it or None for missing/junk (never raises); campaign.json files written before this feature read as before",
+        "a test greps clipforge/**/*.py and fails if 'togi' appears (case-insensitive): all TOGI specifics live in campaigns/togi.yaml",
+        "Profiles are YAML (campaigns/<name>.yaml), loaded with yaml.safe_load (never yaml.load), read as utf-8-sig; YAML implicit typing is caught by the strict validator (e.g. a bool where a string is expected is rejected with a fixed sentence)",
+        "togi.yaml rpm: instagram 0.15, tiktok 0.12, shorts 0.108, ai_storytime_ig 0.15, text_meme 0.05"
+      ],
+      "passes": false,
+      "notes": "P0-1. Plan: docs/plans/togi-campaign.md. Extends F57, no second campaign system: campaigns.json stays the only allowlist (sources live there because Dropbox links act like passwords and the workspace is git-ignored); the profile only says how clips are made and routed. JSON recommended over YAML (PyYAML is not a dependency; YAML implicit typing is the bug class LESSONS rejects) - open question O1. The existing --campaign flag selects the profile through the campaign; CLI changes wait for F74. Decisions 2026-12-10: O1 YAML (Diego), O2 ai_storytime_ig rpm 0.15, O3 brand_present is a soft strike."
+    },
+    {
+      "id": "F67",
+      "title": "Intake adapters: Dropbox shared folder and YouTube (yt-dlp) sources of a joined campaign, SHA-256 dedupe, provenance per job, all network behind a mockable adapter",
+      "priority": 53,
+      "area": [
+        "clipforge/intake/__init__.py",
+        "clipforge/intake/adapters.py",
+        "clipforge/intake/dedupe.py",
+        "tests/test_intake.py"
+      ],
+      "depends_on": [
+        "F66",
+        "F58"
+      ],
+      "acceptance": [
+        "SourceAdapter protocol with DropboxSharedFolder (shared link fetched with dl=1 as a zip over httpx, streaming, size cap, no token/cookie/auth header), YouTube (yt-dlp via capture.find_tool; command never contains capture.FORBIDDEN_OPTIONS; owner from metadata) and Mock; get_adapter('mock') is used by every test and a socket guard proves no test opens a connection",
+        "intake_source(workspace, campaign, url, adapter) refuses with a fixed sentence (CampaignRefused, no path or URL in it) a URL not listed in the campaign's sources, a YouTube video whose owner is not a listed channel, and an expired or no-budget campaign",
+        "zip extraction stays inside a temp dir under workspace/captures: entries with '..', absolute paths, symlinks, non-video extensions or over the size cap are skipped and counted; the temp dir is removed afterwards",
+        "dedupe: workspace/intake_index.json maps sha256 -> job id, read and written under review.store.job_lock with os.replace; the same bytes from two sources make one job; re-running the same intake creates nothing new",
+        "each new job has campaign.json (with profile snapshot) and provenance.json {kind, url, item, channel, sha256, fetched_at, campaign}; a failed ingest leaves no half-made job and reports a fixed sentence"
+      ],
+      "passes": false,
+      "notes": "P0-2. Plan: docs/plans/togi-campaign.md. Needs SPEC amendment A2 before use on real sources. No Dropbox API token: the public shared-link download only. CLI command `clipforge intake` is added in F74."
+    },
+    {
+      "id": "F68",
+      "title": "Profile-driven highlight scoring: few-shot examples from the profile, hook_strength of the first 1.5 s, prefer 25-45 s clips and cap at 60 s",
+      "priority": 54,
+      "area": [
+        "clipforge/highlight/profile_score.py",
+        "clipforge/highlight/schema.py",
+        "clipforge/highlight/run.py",
+        "tests/test_profile_score.py"
+      ],
+      "depends_on": [
+        "F66",
+        "F69"
+      ],
+      "acceptance": [
+        "highlight_job without profile hints writes the same candidates.json as before for the mock engine (compared with values captured from ports-8100)",
+        "with hints, each candidate gets optional hook_strength (0-100 from the first 1.5 s: money figure via common.textmatch, question, reaction/cue terms from the profile, audio onset from audio.wav when present), length_fit and base_score; the documented blend sets score; v1 and v2 candidates.json without these fields still load",
+        "a candidate longer than max_sec (60) is trimmed to max_sec around reaction_peak_t (or its start when absent) and keeps trigger/peak/payoff times inside the clip; of two otherwise equal candidates the 25-45 s one ranks higher (unit tests on hand-built candidates)",
+        "examples_text(profile) turns profile examples (kinds such as dollar_figure, win_loss_reaction, absurd_flex, quotable_question) into one guidance block for the existing style_hint path; the mock highlighter makes no call; no API in tests",
+        "re-running highlight on a finished job is still a no-op"
+      ],
+      "passes": false,
+      "notes": "P0-3. Plan: docs/plans/togi-campaign.md. The TOGI examples are profile data. Pipeline wiring (passing the hints, appending to style_hint) is in F74."
+    },
+    {
+      "id": "F69",
+      "title": "Caption preset headline_bar: top headline bar with brand text + the clip's dollar figure, word-by-word animated ASS captions, money in an accent colour; brand overlay for the first seconds; shared money/term matcher",
+      "priority": 55,
+      "area": [
+        "clipforge/render/headline.py",
+        "clipforge/render/captions.py",
+        "clipforge/render/run.py",
+        "clipforge/common/textmatch.py",
+        "tests/test_headline_captions.py",
+        "tests/test_textmatch.py"
+      ],
+      "depends_on": [
+        "F57"
+      ],
+      "acceptance": [
+        "render_job with caption_preset=None and brand_overlay=None writes byte-identical ASS to before for a fixture (captured from ports-8100)",
+        "headline_bar preset: one top-bar event for the whole clip with brand text + the first money figure spoken in the clip (else the hook text), sanitized, length-capped, inside platforms.shared_safe_zone and not overlapping the disclosure",
+        "word-by-word captions: every word has its own highlight event inside the clip; no word is shown before its start time (ASS event test)",
+        "money tokens in captions and headline get the preset's accent colour (validated #RRGGBB converted to ASS &HBBGGRR&); no other word does",
+        "brand_overlay=(text, seconds) draws the text from 0 to seconds via the captions ASS (fallback renders keep it) and adds value_adds {name: brand_overlay, applied: true}; one module-scoped render of the 12 s fixture with preset + overlay plays (video+audio streams)",
+        "common/textmatch: find_money ('$10,000', '$10k', '10,000 dollars', '1.2 million dollars') and contains_term (word boundaries, case/accent folding, aliases) never raise on junk types (fuzz test)"
+      ],
+      "passes": false,
+      "notes": "P0-4. Plan: docs/plans/togi-campaign.md. Generic code name headline_bar; the profile calls it togi_headline and supplies brand text, accent colour and headline template."
+    },
+    {
+      "id": "F70",
+      "title": "Compliance engines: swappable OCR and text classifier with mocks (CLIPFORGE_OCR, CLIPFORGE_CLASSIFIER) and a frame sampler",
+      "priority": 56,
+      "area": [
+        "clipforge/compliance/__init__.py",
+        "clipforge/compliance/engines.py",
+        "requirements.txt",
+        "tests/test_compliance_engines.py"
+      ],
+      "depends_on": [],
+      "acceptance": [
+        "OCREngine.read(frames) -> [{text, box, conf, t}] and Classifier.related(caption, transcript, brand) -> (bool, reason) are abstract classes; MockOCR and MockClassifier are driven by fixture JSON; get_ocr/get_classifier read CLIPFORGE_OCR (none|mock|tesseract, default none) and CLIPFORGE_CLASSIFIER (heuristic|mock|anthropic, default heuristic); empty/whitespace/junk counts as unset",
+        "with OCR 'none' or tesseract not installed, engines report unavailable and callers mark OCR checks skipped; nothing downloads a model",
+        "heuristic classifier: word overlap of caption/headline with clip transcript + brand aliases, deterministic thresholds, unit-tested; anthropic classifier parses replies without ever raising (fuzz test) and its fake client is checked with inspect.signature against the SDK",
+        "sample_frames(video, start, end, fps) extracts deterministic frames with ffmpeg into a temp dir under the job dir and deletes them; tested on a testsrc fixture",
+        "requirements.txt only gains a commented optional line (pytesseract); the suite passes without it"
+      ],
+      "passes": false,
+      "notes": "P0-5a. Plan: docs/plans/togi-campaign.md. Needs SPEC amendment A4."
+    },
+    {
+      "id": "F71",
+      "title": "Compliance pre-pass: per-clip brand-in-first-3 s, caption blocklist, text-meme, casino OCR and AI-storytime tail checks before render, fail-fast, written to compliance.json with actions (add brand overlay, blur boxes) and flags",
+      "priority": 57,
+      "area": [
+        "clipforge/compliance/checks.py",
+        "clipforge/compliance/run.py",
+        "tests/test_compliance.py"
+      ],
+      "depends_on": [
+        "F66",
+        "F69",
+        "F70"
+      ],
+      "acceptance": [
+        "compliance_job(job_dir, profile, ocr, classifier) writes compliance.json (per clip: checks, flags, actions, profile hash) and verifies it; same profile + refined.json hash -> no-op; a junk file is recomputed; no profile -> nothing written",
+        "light checks first, text only: brand_spoken (ASR words in [start, start+within_sec], aliases), blocklist (clip words + planned headline), text_meme (classifier); deep checks after: brand_onscreen and casino_terms (OCR on sampled frames: names, URLs, promo codes), storytime_tail; deep checks are not run for a clip the light checks already put at max strikes (call-counter test)",
+        "brand neither spoken nor on screen -> action add_brand_overlay; casino term/URL/promo code -> flag casino_footage and padded, merged blur boxes in source coordinates",
+        "storytime_tail: a clip of kind ai_storytime passes only if its last 2.5 s are real source footage (segments in edit.json, or perceptual-hash match of the last frames against the job proxy); ClipForge's own renders are 'skipped: no synthetic footage'",
+        "missing input (no transcript, OCR unavailable, no proxy) -> that check 'skipped', never a crash; one test per check with mock engines"
+      ],
+      "passes": false,
+      "notes": "P0-5b. Plan: docs/plans/togi-campaign.md. Casino and text-meme results are routing flags, never deletions. Pipeline wiring in F74."
+    },
+    {
+      "id": "F72",
+      "title": "Gate v0 + compliance: soft compliance checks under F59 strikes/shadow, profile gate settings, routing per account and new report sections (compliance, routing, provenance)",
+      "priority": 58,
+      "area": [
+        "clipforge/quality/gate.py",
+        "clipforge/quality/report.py",
+        "tests/test_gate_compliance.py"
+      ],
+      "depends_on": [
+        "F59",
+        "F66",
+        "F71"
+      ],
+      "acceptance": [
+        "a job without compliance.json gates exactly as before: all tests/test_gate.py tests pass unchanged and gate sections/log rows for a fixture equal values captured from ports-8100",
+        "new soft checks brand_present (spoken, on screen, or brand_overlay applied in value_adds), blocklist_hit and storytime_tail; one failure never removes a clip, max_strikes does; profile gate settings (required/ignored/thresholds) merge over the recipe's",
+        "casino_footage and text_meme add no strike; the report section routing lists every profile account as allowed/blocked with reason, caption, 8-12 hashtags and rpm (via campaigns.routing.route)",
+        "ClipReport gains optional sections compliance, routing, provenance; reports without them load; gate_log.csv rows include the new checks; PAGE_LABELS has a fixed label for each",
+        "shadow (default) changes no video; enforce removes only what decide() removes"
+      ],
+      "passes": false,
+      "notes": "P0-5c. Plan: docs/plans/togi-campaign.md. Open question O3: should brand_present be required for TOGI."
+    },
+    {
+      "id": "F73",
+      "title": "Logo blur in render: blur the compliance pre-pass boxes on the source before crop/stack",
+      "priority": 59,
+      "area": [
+        "clipforge/render/render.py",
+        "clipforge/render/run.py",
+        "tests/test_render_blur.py"
+      ],
+      "depends_on": [
+        "F69",
+        "F71"
+      ],
+      "acceptance": [
+        "render without blur boxes builds the same ffmpeg filter graph as before (string compared with ports-8100) for face and stacked layouts",
+        "with boxes from compliance.json the filter graph blurs those regions (proxy -> normalized coordinates mapped) before crop/stack; on a geq fixture with a sharp box the box's pixel variance in the output drops by more than half while a control region stays within 5%",
+        "boxes are clipped to the frame and merged above a fixed count; value_adds gains {name: logo_blur, applied: true, boxes: n}; x264 and NVENC use the same graph",
+        "missing or junk compliance.json -> no blur, render never fails because of it"
+      ],
+      "passes": false,
+      "notes": "P0-5d. Plan: docs/plans/togi-campaign.md. Built after F69 so render/run.py has one owner per wave. Needs SPEC amendment A8."
+    },
+    {
+      "id": "F74",
+      "title": "Campaign profile integration: pipeline, CLI (intake, campaigns check/route), doctor, architecture doc and an end-to-end mock run",
+      "priority": 60,
+      "area": [
+        "clipforge/pipeline.py",
+        "clipforge/cli.py",
+        "clipforge/doctor.py",
+        "docs/ARCHITECTURE.md",
+        "tests/test_campaign_profile_e2e.py",
+        "tests/test_cli_intake.py"
+      ],
+      "depends_on": [
+        "F66",
+        "F67",
+        "F68",
+        "F69",
+        "F70",
+        "F71",
+        "F72",
+        "F73"
+      ],
+      "acceptance": [
+        "`pipeline <job> --campaign ID` (existing flag) with a profiled campaign: profile examples + scoring in highlight, compliance before render, preset + brand overlay + blur in render, compliance checks + routing in the gate; a campaign without a profile gives the same outputs as today",
+        "`clipforge intake <url> --campaign ID [--adapter mock] [--no-pipeline]` makes deduped jobs; refused sources print the fixed sentence and exit 2",
+        "`clipforge campaigns check` also validates every referenced profile (file + field in the message); `clipforge campaigns route <job>` prints each clip's accounts, caption and hashtags",
+        "`clipforge doctor --campaign ID` reports the profile as OK or names the bad field, and shows the OCR/classifier engine in use",
+        "e2e (offline, mock engines, tmp workspace): a synthetic <=12 s video with a transcript containing the brand alias and '$10,000' and a mock OCR casino URL at 1 s -> headline has brand + $10,000, value_adds include brand_overlay and logo_blur, routing excludes tiktok, provenance present, gate keeps the clip in shadow mode, a second run is a no-op",
+        "full suite passes (about 1180 + new) and pyflakes is clean"
+      ],
+      "passes": false,
+      "notes": "P0 integration, one builder, wave 4: the only P0 feature that touches cli.py, pipeline.py and doctor.py. Plan: docs/plans/togi-campaign.md."
+    },
+    {
+      "id": "F75",
+      "title": "Variants per moment: 2-3 versions per clip per platform (trim, opening frame, headline wording, caption style), each gated and routed",
+      "priority": 61,
+      "area": [
+        "clipforge/variants/__init__.py",
+        "clipforge/render/run.py",
+        "clipforge/quality/report.py",
+        "tests/test_variants.py"
+      ],
+      "depends_on": [
+        "F74"
+      ],
+      "acceptance": [
+        "a profile 'variants' block (count 2-3, trim offsets, headline templates, caption presets) makes that many variants per clip; no profile -> no variants",
+        "variants differ in at least one parameter (parameter hash test) and are written next to the master as clip_NNN_vK.mp4",
+        "each variant gets its own compliance + gate result and routing; report section variants lists label, file, params, hook score, decision",
+        "re-running renders only missing variants"
+      ],
+      "passes": false,
+      "notes": "P1-1, plan only. Covers the hook-variant half of F14; F14's loop-point half stays open. Plan: docs/plans/togi-campaign.md."
+    },
+    {
+      "id": "F76",
+      "title": "Kick live capture: rolling buffer for allowlisted channels, chat-velocity spikes from Kick's official public API mark moments that go through the pipeline in near real time, several channels in parallel",
+      "priority": 62,
+      "area": [
+        "clipforge/live/__init__.py",
+        "clipforge/live/kick.py",
+        "clipforge/live/velocity.py",
+        "clipforge/capture/__init__.py",
+        "clipforge/cli.py",
+        "tests/test_live.py"
+      ],
+      "depends_on": [
+        "F74",
+        "F58"
+      ],
+      "acceptance": [
+        "a rolling buffer reuses the F58 record path and keeps the last N minutes of pieces under a disk cap; a marked moment [t-before, t+after] becomes a job within one segment time",
+        "velocity detector (messages per 10 s vs a rolling baseline, z-score threshold, cooldown) is unit-tested on synthetic timestamps",
+        "ChatSource interface with Mock and an official Kick public API source only; a test fails if any unofficial host or websocket endpoint (e.g. pusher, /api/v2/) appears in the module",
+        "only allowlisted channels (check_capture); one recorder per channel, N channels in parallel, a bounded shared pipeline worker pool; without chat access the loudness trigger is used"
+      ],
+      "passes": false,
+      "notes": "P1-2, plan only. Blocked on open question O4/SPEC A6: Kick's official API appears to deliver chat via webhooks to a public URL, which clashes with localhost-only. Plan: docs/plans/togi-campaign.md."
+    },
+    {
+      "id": "F77",
+      "title": "Discord trigger (optional): approved bot or incoming webhook only; go-live posts start Kick capture, new-video posts start YouTube intake, rules-post changes alert Diego",
+      "priority": 63,
+      "area": [
+        "clipforge/notify/__init__.py",
+        "clipforge/notify/discord.py",
+        ".env.example",
+        "tests/test_discord.py"
+      ],
+      "depends_on": [
+        "F74",
+        "F76"
+      ],
+      "acceptance": [
+        "alerts go to an incoming webhook URL read from .env, never logged or shown; the module is optional and the suite passes without its config",
+        "reading posts uses only an approved bot token ('Bot ' auth) on configured channel ids; a test asserts no user-token auth path exists",
+        "a go-live post for an allowlisted channel starts record; a new-video post whose URL is in the campaign's sources starts intake; anything else is ignored and logged",
+        "a changed rules post (content hash per channel stored in the workspace) sends one alert; the module never posts clips anywhere"
+      ],
+      "passes": false,
+      "notes": "P1-3, plan only. No internship-bot code was found under C:\\Users\\diego; the only Discord code is an outgoing webhook integration in odysseus/src/integrations.py (reference only). Needs SPEC amendment A3 and open question O5. Plan: docs/plans/togi-campaign.md."
+    },
+    {
+      "id": "F78",
+      "title": "Evoir profile: brand-safe caption preset, required #ad / paid-partnership disclosure in caption metadata, claims allowlist",
+      "priority": 64,
+      "area": [
+        "campaigns/evoir.json",
+        "clipforge/campaigns/profile.py",
+        "clipforge/compliance/checks.py",
+        "clipforge/quality/gate.py",
+        "tests/test_profile_disclosure.py"
+      ],
+      "depends_on": [
+        "F74"
+      ],
+      "acceptance": [
+        "campaigns/evoir.json loads with a 'clean' caption preset (no accent colours, blocklist applied) and no TOGI fields",
+        "profile disclosure rule: each routed caption must contain '#ad' or the account sets paid_partnership true; otherwise a required gate check fails with a fixed label",
+        "claims allowlist: headline/caption sentences matching claim patterns (numbers, superlatives, health/earnings words) that are not in the allowlist add a strike; tests per pattern",
+        "TOGI profile and its tests are unchanged"
+      ],
+      "passes": false,
+      "notes": "P1-4, plan only. Proves the profile system is not TOGI-shaped. Plan: docs/plans/togi-campaign.md."
+    },
+    {
+      "id": "F79",
+      "title": "View tracker: daily views per account from CSV exports into clipforge.db, cumulative progress toward the profile's milestones (1M, 5M), a simple page in the review UI",
+      "priority": 65,
+      "area": [
+        "clipforge/tracker/__init__.py",
+        "clipforge/server/app.py",
+        "clipforge/server/static/index.html",
+        "clipforge/cli.py",
+        "tests/test_tracker.py",
+        "tests/test_ui_browser.py"
+      ],
+      "depends_on": [
+        "F74"
+      ],
+      "acceptance": [
+        "`clipforge tracker import <csv> --campaign ID` upserts (date, account, views) into table account_views in clipforge.db; re-import is idempotent; bad rows are counted, never fatal",
+        "totals per account and campaign, progress toward profile milestones and estimated earnings from per-account rpm, unit-tested",
+        "GET /api/tracker/<campaign> returns the numbers; errors are fixed sentences without paths",
+        "the review page shows a tracker section with progress bars built with h()/textContent; a browser test covers it",
+        "no platform API is called: CSV only"
+      ],
+      "passes": false,
+      "notes": "P2-1, plan only. Reuse F18's clipforge.db and F19's CSV import if they land first. Plan: docs/plans/togi-campaign.md."
     }
   ]
 }
