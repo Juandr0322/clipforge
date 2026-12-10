@@ -72,3 +72,9 @@
 2026-10-15 | F54 | reviewer | MINOR | round 1 fixed: peak lost when another time was off-range, invented clamped times, NO CLIPS shown while rerunning, unused test arg, extra refined.json I/O per poll
 2026-10-15 | F54 | reviewer | MINOR | round 2 fixed: times with >3 decimals lost trigger_t on normal-length candidates; missing server tests for running/failed 0-clip jobs
 2026-10-15 | F54 | lead | MINOR | open: root cause of sparse picks is a hypothesis (F10 prompt wording); confirm with a fresh Ron bench run. Later: quick transcription check before the long ingest; check installed packages match requirements.txt
+2026-12-10 | F66 | reviewer | major | route() iterated a bare str flag char by char, so casino_footage clips could reach tiktok (fail open on malformed flags)
+2026-12-10 | F66 | reviewer | major | write_job_campaign re-read the profile per call; ProfileError uncaught in record/fetch crashed sessions and left orphan jobs
+2026-12-10 | F66 | reviewer | minor | asymmetric routing defaults, casino->tiktok only data-enforced, unvalidated version/headline_template, one bad profile broke all campaigns, YAML aliases, RecursionError escape, no snapshot-idempotency test
+2026-12-10 | baseline | lead | minor | test_cli_init_list_check and test_cli_fetch_and_pipeline fail on the real clock: fixture campaign expired 2026-12-01
+2026-12-10 | F70 | reviewer | major | classifier fallback test built a real anthropic client; SDK finds creds via profiles/identity env, so a test could make a billed API call
+2026-12-10 | F70 | reviewer | minor | no timeout/retry cap or cache on classifier calls; Tesseract errors leak past OCRUnavailable; sample_frames name clash with reframe/core.py; mkdtemp OSError unmapped

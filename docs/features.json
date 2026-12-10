@@ -1567,7 +1567,7 @@
         "OCREngine.read(frames) -> [{text, box, conf, t}] and Classifier.related(caption, transcript, brand) -> (bool, reason) are abstract classes; MockOCR and MockClassifier are driven by fixture JSON; get_ocr/get_classifier read CLIPFORGE_OCR (none|mock|tesseract, default none) and CLIPFORGE_CLASSIFIER (heuristic|mock|anthropic, default heuristic); empty/whitespace/junk counts as unset",
         "with OCR 'none' or tesseract not installed, engines report unavailable and callers mark OCR checks skipped; nothing downloads a model",
         "heuristic classifier: word overlap of caption/headline with clip transcript + brand aliases, deterministic thresholds, unit-tested; anthropic classifier parses replies without ever raising (fuzz test) and its fake client is checked with inspect.signature against the SDK",
-        "sample_frames(video, start, end, fps) extracts deterministic frames with ffmpeg into a temp dir under the job dir and deletes them; tested on a testsrc fixture",
+        "extract_frames(video, start, end, fps) extracts deterministic frames with ffmpeg into a temp dir under the job dir and deletes them; tested on a testsrc fixture",
         "requirements.txt only gains a commented optional line (pytesseract); the suite passes without it"
       ],
       "passes": false,
