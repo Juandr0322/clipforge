@@ -442,6 +442,107 @@ def test_newline_in_word_cannot_start_a_new_line():
         assert "\r" not in ass
 
 
+# ------------------------------------------------- review round 2 fixes
+def _assert_clean(ev, words, clip_start, dur):
+    for a, b, _ in ev:
+        assert 0.0 <= a and b <= dur + 1e-9 and b - a >= 0.01 - 1e-9
+    for (a, b, _), (c, _, _) in zip(ev, ev[1:]):
+        assert b <= c + 1e-9, (a, b, c)                 # no overlap
+    # ASS stores centiseconds: check the times as written, too
+    ass_ev = [(float(_ass_time_str(a)), float(_ass_time_str(b)))
+              for a, b, _ in ev]
+    for (_, b), (c, _) in zip(ass_ev, ass_ev[1:]):
+        assert b <= c + 1e-9
+    starts = {}
+    for w in words:
+        key = hl.sanitize_text(w.w, 40).upper()
+        starts[key] = min(starts.get(key, 1e9), w.start - clip_start)
+    for a, _, text in ev:
+        for word in _plain(text).split():
+            assert starts[word] <= a + 1e-9, (word, a)  # never early
+
+
+def _ass_time_str(t):
+    s = hl._ass_time(t)
+    h, m, sec = s.split(":")
+    return str(int(h) * 3600 + int(m) * 60 + float(sec))
+
+
+def test_cards_that_meet_do_not_overlap():
+    # punctuation breaks cards with no gap; card 2 starts 5 ms after card 1
+    # ends, and card 3 is stamped before card 2's last word (backstep)
+    ws = [Word.model_construct(w=w, start=a, end=b) for w, a, b in [
+        ("one", 0.100, 0.300), ("two.", 0.300, 0.495),
+        ("three", 0.500, 0.700), ("four.", 0.700, 1.000),
+        ("five", 0.900, 1.100), ("six", 1.100, 1.300)]]
+    ev = hl.word_events(ws, 0.0, 5.0, ACCENT_ASS)
+    _assert_clean(ev, ws, 0.0, 5.0)
+    assert len(ev) >= 5
+    # found by the fuzz below: a zero-length word ends a full (4-word) card
+    # at the very time the next card's first word starts
+    ws = [Word.model_construct(w=w, start=a, end=b) for w, a, b in [
+        ("w0", 0.1, 0.1), ("w1", 0.11, 0.31), ("w2", 0.61, 0.66),
+        ("w3", 0.91, 0.91), ("w4", 0.91, 1.11)]]
+    _assert_clean(hl.word_events(ws, 0.0, 5.0, ACCENT_ASS), ws, 0.0, 5.0)
+
+
+def test_events_clamped_to_clip():
+    ws = [Word(w="a", start=0.2, end=0.4), Word(w="b", start=2.95, end=3.0)]
+    ev = hl.word_events(ws, 0.0, 3.0, ACCENT_ASS)
+    assert ev and all(b <= 3.0 for _, b, _ in ev)
+    ev = hl.word_events(ws, 10.0, 13.0, ACCENT_ASS)
+    assert ev == []
+    # a clip that starts mid-word: nothing before 0
+    ws = [Word(w="a", start=9.9, end=10.3), Word(w="b", start=10.4,
+                                                  end=10.8)]
+    ev = hl.word_events(ws, 10.0, 13.0, ACCENT_ASS)
+    assert ev and ev[0][0] >= 0.0
+
+
+def test_word_events_fuzz_whisper_like():
+    import random
+    rnd = random.Random(69)
+    vocab = ["we", "won", "$10,000", "on", "spin!", "then", "1.2", "million",
+             "dollars.", "crazy", "x", "ok,", "go"]
+    for _ in range(2000):
+        t, ws = rnd.uniform(0, 2), []
+        for i in range(rnd.randint(1, 25)):
+            r = rnd.random()
+            if r < 0.15:
+                d = 0.0                               # zero-length word
+            else:
+                d = rnd.choice([0.001, 0.05, 0.2, 0.4])
+            if r > 0.9 and ws:
+                t = max(0.0, t - rnd.choice([0.05, 0.3, 1.0]))   # backstep
+            ws.append(Word.model_construct(w=f"{rnd.choice(vocab)}{i}",
+                                           start=round(t, 3),
+                                           end=round(t + d, 3)))
+            t += d + rnd.choice([0.0, 0.001, 0.01, 0.3, 0.8])
+        cs = rnd.uniform(0, 2)
+        ce = cs + rnd.uniform(0.5, 12)
+        ev = hl.word_events(ws, cs, ce, ACCENT_ASS)
+        _assert_clean(ev, ws, cs, ce - cs)
+
+
+@pytest.mark.parametrize("brand", ["ACME", "A" * 30, "W" * 60, "x" * 200])
+def test_brand_box_fits_safe_zone(brand):
+    from clipforge.render.captions import (
+        BRAND_CHAR_WIDTH, BRAND_MIN_FONT_SIZE, BRAND_PAD,
+    )
+    ass = to_ass([], brand_overlay=(brand, 3.0))
+    size = int(_style_fields(ass, "Brand")[2])
+    text = _style_events(ass, "Brand")[0][2]
+    assert BRAND_MIN_FONT_SIZE <= size <= 56
+    width = len(text) * size * BRAND_CHAR_WIDTH + 2 * BRAND_PAD
+    assert width <= shared_safe_zone().width
+    if len(brand) <= 30:
+        assert text == brand                      # shrunk, not cut
+    else:
+        assert text.endswith("…") and size == BRAND_MIN_FONT_SIZE
+    if brand == "ACME":
+        assert size == 56
+
+
 # --------------------------------------------------------------- render_job
 def _make_video(path: Path, dur=12):
     subprocess.run([

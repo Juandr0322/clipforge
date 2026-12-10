@@ -392,7 +392,26 @@ def word_events(words: list[Word], clip_start: float, clip_end: float,
                          "{\\fscx100\\fscy100}")
                 parts.append(t)
             events.append((a, b, " ".join(parts)))
-    return events
+    return _tidy(events, dur)
+
+
+MIN_EVENT_SEC = 0.01
+
+
+def _tidy(events: list[tuple[float, float, str]], dur: float
+          ) -> list[tuple[float, float, str]]:
+    """Across cards: sort by start, clamp to the clip, end each event when
+    the next one starts (cards can meet or overlap when the transcript
+    steps back), and drop what is left shorter than MIN_EVENT_SEC."""
+    events = sorted(((max(0.0, a), min(b, dur), t) for a, b, t in events),
+                    key=lambda e: e[0])
+    out = []
+    for k, (a, b, t) in enumerate(events):
+        if k + 1 < len(events):
+            b = min(b, events[k + 1][0])
+        if b - a >= MIN_EVENT_SEC - 1e-9:
+            out.append((a, b, t))
+    return out
 
 
 def build_headline_ass(words: list[Word], clip_start: float, clip_end: float,

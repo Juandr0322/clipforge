@@ -142,6 +142,22 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 # F69: required on-screen brand, boxed, just above the caption line
 BRAND_FONT_SIZE = 56
 BRAND_PAD = 12               # opaque box padding of the Brand style
+BRAND_MIN_FONT_SIZE = 36
+BRAND_MAX_WIDTH = 900        # px, the width of the platforms' shared safe zone
+BRAND_CHAR_WIDTH = 0.7       # widest-case glyph width / font size (bold caps)
+
+
+def fit_brand(text: str) -> tuple[str, int]:
+    """(text, font size) so the boxed brand is at most BRAND_MAX_WIDTH wide
+    by estimate: shrink the font down to BRAND_MIN_FONT_SIZE, then cut the
+    text with an ellipsis."""
+    room = BRAND_MAX_WIDTH - 2 * BRAND_PAD
+    n = max(1, len(text))
+    size = min(BRAND_FONT_SIZE, int(room / (n * BRAND_CHAR_WIDTH)))
+    if size >= BRAND_MIN_FONT_SIZE:
+        return text, size
+    keep = int(room / (BRAND_MIN_FONT_SIZE * BRAND_CHAR_WIDTH))
+    return text[:max(1, keep - 1)].rstrip() + "…", BRAND_MIN_FONT_SIZE
 
 
 def brand_margin_v(st: CaptionStyle) -> int:
@@ -163,7 +179,8 @@ def fixed_overlays(st: CaptionStyle, disclosure: tuple[str, float] | None,
     if disclosure:
         styles += _DISC_STYLE.format(font=st.font)
     if brand_overlay:
-        styles += (f"Style: Brand,{st.font},{BRAND_FONT_SIZE},&H00FFFFFF,"
+        brand_text, brand_size = fit_brand(ass_escape(brand_overlay[0]))
+        styles += (f"Style: Brand,{st.font},{brand_size},&H00FFFFFF,"
                    "&H000000FF,&H00000000,&HA0000000,-1,0,0,0,100,100,0,0,"
                    f"3,{BRAND_PAD},0,"
                    + (f"2,60,60,{brand_margin_v(st)}" if brand_top is None
@@ -173,9 +190,9 @@ def fixed_overlays(st: CaptionStyle, disclosure: tuple[str, float] | None,
         lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(dur)},"
                      f"Disc,,0,0,0,,{ass_escape(text)}")
     if brand_overlay:
-        text, dur = brand_overlay
-        lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(dur)},"
-                     f"Brand,,0,0,0,,{ass_escape(text)}")
+        lines.append(f"Dialogue: 1,{_ass_time(0)},"
+                     f"{_ass_time(brand_overlay[1])},Brand,,0,0,0,,"
+                     f"{brand_text}")
     return styles, lines
 
 

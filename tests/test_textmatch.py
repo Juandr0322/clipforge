@@ -61,7 +61,8 @@ def test_find_money_negatives(text):
 @pytest.mark.parametrize("text", [
     # "grand" followed by a word, or after a year (review round 1)
     "the 1990 grand prix", "win the 2024 grand prize", "50 grand prize",
-    "100 grand slam", "2024 grand", "in 1999 grand.", "$50 grand prize",
+    "100 grand slam", "2024 grand", "in 1999 grand.", "the 5 grand total",
+    "a 10 grand piano", "3 grand canyon tours", "1 grand central",
     # times
     "10:30 dollars", "12:00 grand", "at 10:30 dollars", "$10:30",
     # zero and leading zeros
@@ -70,11 +71,43 @@ def test_find_money_negatives(text):
     "S$5", "A$5", "C$5", "HK$5", "NZ$10k", "AUD$5",
 ])
 def test_find_money_review_negatives(text):
-    found = find_money(text)
-    if text == "$50 grand prize":     # the dollar amount itself still counts
-        assert [(m.text, m.value) for m in found] == [("$50", 50)]
-    else:
-        assert found == [], text
+    assert find_money(text) == [], text
+
+
+# (line, [values]) as heard on casino / slot streams (review round 2)
+CASINO = [
+    ("I won 50 grand today", [50_000]),
+    ("lost 20 grand last night", [20_000]),
+    ("from 2 grand to 5 grand", [2_000, 5_000]),
+    ("$50 grand on the slot", [50_000]),
+    ("$50 grand prize", [50_000]),
+    ("bonus buy was $1,000-$2,000", [1_000, 2_000]),
+    ("bets between 1,000-2,000 dollars", [1_000, 2_000]),
+    ("bets between 1-2 million dollars", [1e6, 2e6]),
+    ("I'm down -$500 already", [-500]),
+    ("-$500", [-500]),
+    ("100x on a $20 spin pays $2,000", [20, 2_000]),
+    ("max win 5,000x, that's $100k!", [100_000]),
+    ("he dropped $250k on blackjack", [250_000]),
+    ("balance is 12,450 dollars", [12_450]),
+    ("$1.5M wager race this month", [1.5e6]),
+    ("deposit 200 bucks, get 100 free spins", [200]),
+    ("the grand prize is $10,000", [10_000]),
+    ("cashed out 75 grand.", [75_000]),
+    ("session ends at 11:30, up 3 grand", [3_000]),
+    ("2024 grand prix was crazy, won $500 on it", [500]),
+    ("bought the bonus for $400 and hit 40 grand", [400, 40_000]),
+    ("buy in 1k dollars", [1_000]),
+    ("code GRAND100 for 100% bonus", []),
+    ("1000x multiplier on the 10 spin", []),
+]
+
+
+@pytest.mark.parametrize("line,values", CASINO, ids=range(len(CASINO)))
+def test_casino_stream_lines(line, values):
+    got = [m.value for m in find_money(line)]
+    assert len(got) == len(values), (line, got)
+    assert all(math.isclose(g, v) for g, v in zip(got, values)), (line, got)
 
 
 @pytest.mark.parametrize("text,want,value,display", [
