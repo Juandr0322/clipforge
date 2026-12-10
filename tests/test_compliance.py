@@ -436,12 +436,13 @@ def test_no_caption_skips_text_meme(tmp_path):
       {"t": 4, "text": "Stars", "box": [0.61, 0.5, 0.1, 0.05]}], "name"),
     ([{"t": 4, "text": "play at wildcasino.gg", "box": [0.5, 0.5, 0.2, 0.05]}],
      "url"),
-    ([{"t": 4, "text": "https://example.org/x", "box": [0.5, 0.5, .2, .05]}],
+    ([{"t": 4, "text": "https://roulette-king.org/x", "box": [.5, .5, .2,
+                                                              .05]}],
      "url"),
     ([{"t": 4, "text": "USE CODE:", "box": [0.5, 0.5, 0.1, 0.05]},
-      {"t": 4, "text": "WIN500", "box": [0.61, 0.5, 0.1, 0.05]}],
+      {"t": 4, "text": "SLOTS500", "box": [0.61, 0.5, 0.1, 0.05]}],
      "promo_code"),
-    ([{"t": 4, "text": "promo code BIG", "box": [0.5, 0.5, 0.2, 0.05]}],
+    ([{"t": 4, "text": "promo code JACKPOT", "box": [0.5, 0.5, 0.2, 0.05]}],
      "promo_code"),
 ])
 def test_casino_hits_flag_blur_and_route(tmp_path, items, kind):
@@ -466,7 +467,10 @@ def test_casino_hits_flag_blur_and_route(tmp_path, items, kind):
     "break the code now", "code red", "great stream", "3.5 seconds",
     "e.g. this", "I'm in. Me too", "it. Live now", "gg. Win next",
     "ok. fun", "go. Us", "error code 404", "zip code 90210",
-    "use code for free", "USE CODE FOR FREE", "use code ACME"])
+    "use code for free", "USE CODE FOR FREE", "use code ACME",
+    "kick.com/streamer", "twitch.tv/name", "discord.gg/abc", "youtube.com",
+    "x.com", "instagram.com/name", "tiktok.com/@name", "use code GAMER",
+    "https://alphabet.com", "www.better.com"])
 def test_casino_no_false_hits(tmp_path, text):
     job = make_job(tmp_path)
     e = run(job, ocr=MockOCR([{"t": 3, "text": text}]))["clips"][0]
@@ -858,32 +862,42 @@ def test_profile_casino_names_are_brand_forms(text, flagged):
 
 
 def test_promo_code_needs_promo_word_and_a_real_code():
-    ct = {"names": [], "url_pattern": False, "promo_code_pattern": True}
+    ct = {"names": ["stake.com", "roobet"], "url_pattern": False,
+          "promo_code_pattern": True}
 
     def hit(text):
         return bool(C.find_casino([{"t": 1, "text": text,
                                     "box": [0, 0, .1, .1]}], ct, ["ACME"]))
-    assert hit("use code WIN500") and hit("Bonus code SPIN")
-    assert hit("promo code: lucky7")
+    assert hit("USE CODE STAKE") and hit("use code roobet50")
+    assert hit("Bonus code SPIN") and hit("promo code: slots7")
     for t in ("error code 404", "zip code 90210", "use code for free",
-              "USE CODE FOR FREE", "use code ACME", "code RED50"):
+              "USE CODE FOR FREE", "use code ACME", "code RED50",
+              "use code GAMER", "use code WIN500"):
         assert not hit(t), t
 
 
 @pytest.mark.parametrize("text", [
-    "stake.com", "https://example.org", "www . spin . bet",
-    "spinzone dot com", "visit Lucky-Spin.GG/promo"])
+    "stake.com", "roobet.com/r/xyz", "luckyslots.bet",
+    "www dot bigcasino dot com", "https://example.bet", "www . spin . bet",
+    "spinzone dot com", "visit Lucky-Spin.GG/promo", "bet365.com",
+    "https://www.stake.com/casino"])
 def test_url_pattern_hits(text):
-    ct = {"names": [], "url_pattern": True, "promo_code_pattern": False}
+    # names hold no bare words here, so only the link rule can match
+    ct = {"names": ["stake.com", "roobet.io"], "url_pattern": True,
+          "promo_code_pattern": False}
     assert C.find_casino([{"t": 1, "text": text, "box": [0, 0, .1, .1]}], ct)
 
 
 def test_spaced_letters_and_lookalikes_in_blocklist():
     cyr_e = chr(0x0435)
-    assert C.blocklist_hits(["f r e e money"], ["free money"])
+    assert C.blocklist_hits(["total s c a m!"], ["scam"])
     assert C.blocklist_hits(["fr" + cyr_e + cyr_e + " money"], ["free money"])
     assert C.blocklist_hits(["a s s"], ["ass"])
-    assert not C.blocklist_hits(["first class", "a big bass"], ["ass"])
+    for t in ("first class", "a big bass", "Class A, S, S tier",
+              "a s s e t"):
+        assert not C.blocklist_hits([t], ["ass"]), t
+    # a spelled-out run must be the whole term on its own
+    assert not C.blocklist_hits(["f r e e money"], ["free money"])
     russian = chr(0x0441) + chr(0x0442) + chr(0x0430) + chr(0x0432)
     assert C.normalize_text(russian) == russian      # real Cyrillic kept
 

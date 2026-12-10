@@ -104,6 +104,13 @@ def normalize_text(text) -> str:
     stripped, every run of non-word characters (spaces, punctuation,
     hyphens) turned into one space; apostrophes are dropped, so "can't"
     and "cant" read the same. '' for junk."""
+    s = _fold(text)
+    return " ".join(_unconfuse(w) for w in _NON_WORD.sub(" ", s).split())
+
+
+def _fold(text) -> str:
+    """NFKC, zero-width/format characters removed, casefolded, accents
+    stripped, apostrophes dropped; punctuation and spacing kept."""
     if not isinstance(text, str):
         return ""
     s = unicodedata.normalize("NFKC", text[:MAX_TEXT_CHARS])
@@ -111,9 +118,25 @@ def normalize_text(text) -> str:
     s = "".join(ch for ch in s if unicodedata.category(ch) != "Cf")
     s = unicodedata.normalize("NFKD", s.casefold())
     s = "".join(ch for ch in s if not unicodedata.combining(ch))
-    s = _APOSTROPHE.sub("", unicodedata.normalize("NFKC", s))
-    words = [_unconfuse(w) for w in _NON_WORD.sub(" ", s).split()]
-    return _SPACED.sub(lambda m: m.group(0).replace(" ", ""), " ".join(words))
+    return _APOSTROPHE.sub("", unicodedata.normalize("NFKC", s))
+
+
+def spaced_runs(text) -> set[str]:
+    """Words spelled out as 3 or more single letters split only by spaces
+    ("s c a m" -> "scam"). "A, S, S" is not a run: the commas make it a
+    list, not a spelled-out word."""
+    out, run = set(), []
+    for tok in _fold(text).split() + [""]:
+        if len(tok) == 1 and tok.isalpha():
+            run.append(_unconfuse(tok))
+            continue
+        end = tok.rstrip(".!?")
+        if run and len(end) == 1 and end.isalpha() and end != tok:
+            run.append(_unconfuse(end))      # "s c a m!" ends the run
+        if len(run) >= 3:
+            out.add("".join(run))
+        run = []
+    return out
 
 
 # Cyrillic/Greek letters that look like Latin ones (lower case, after
@@ -123,8 +146,6 @@ _CONFUSABLES = {0x0430: "a", 0x0435: "e", 0x043e: "o", 0x0440: "p",
                 0x0441: "c", 0x0443: "y", 0x0445: "x", 0x0456: "i",
                 0x0455: "s", 0x0458: "j", 0x0501: "d", 0x04cf: "l",
                 0x03bf: "o", 0x03b1: "a", 0x03bd: "v"}
-# single letters split by spaces ("f r e e"): joined back into one word
-_SPACED = re.compile(r"(?<!\S)[^\W\d_](?: [^\W\d_]){2,}(?!\S)")
 
 
 def _unconfuse(word: str) -> str:
@@ -138,12 +159,16 @@ def _unconfuse(word: str) -> str:
 
 def blocklist_hits(texts, blocklist) -> list[str]:
     """Profile blocklist terms found in any of `texts` as whole words or
-    phrases (after normalize_text on both sides), in blocklist order."""
-    hay = [f" {normalize_text(t)} " for t in texts if isinstance(t, str)]
+    phrases (after normalize_text on both sides), or spelled out letter by
+    letter as the whole one-word term ("s c a m"), in blocklist order."""
+    texts = [t for t in texts if isinstance(t, str)]
+    hay = [f" {normalize_text(t)} " for t in texts]
+    runs = set().union(*(spaced_runs(t) for t in texts)) if texts else set()
     out = []
     for term in blocklist:
         needle = normalize_text(term)
-        if needle and any(f" {needle} " in h for h in hay):
+        if needle and (any(f" {needle} " in h for h in hay)
+                       or (" " not in needle and needle in runs)):
             out.append(term)
     return out
 
@@ -255,10 +280,69 @@ _TLDS = ("com|net|org|io|gg|bet|casino|co|us|uk|xyz|vip|win|game|games|app|"
 # a bare link must be label.tld with no spaces, so sentences ("it. Live
 # now", "gg. Win next") never match.
 URL_RE = re.compile(
-    r"(?:https? ?: ?/ ?/ ?|www ?\. ?)[a-z0-9][\w\-./]*"
+    r"(?:https? ?: ?/ ?/ ?(?:www ?\. ?)?|www ?\. ?)"
+    r"[a-z0-9-]+(?: ?\. ?[a-z0-9-]+)*(?:/[\w\-./@]*)?"
     rf"|(?<![\w@])[a-z0-9][a-z0-9-]{{0,61}} dot (?:{_TLDS})(?!\w)"
     rf"|(?<![\w@.])[a-z0-9](?:[a-z0-9-]{{0,61}}[a-z0-9])?\.(?:{_TLDS})"
-    r"(?:/[\w\-./]*)?(?![\w])", re.IGNORECASE)
+    r"(?:/[\w\-./@]*)?(?![\w])", re.IGNORECASE)
+# A link is a casino link only when its registrable label is a profile
+# casino name, its TLD is a gambling one, or the label has a gambling
+# keyword: a streamer's own kick.com / twitch.tv / discord.gg is not.
+GAMBLING_TLDS = ("bet", "casino", "poker", "bingo")
+GAMBLING_WORDS = ("casino", "slots", "poker", "roulette", "gamble",
+                  "jackpot", "spin")          # anywhere in the label
+GAMBLING_SHORT = ("bet",)                     # a whole label part, or a
+                                              # prefix before digits
+_LABEL_PARTS = re.compile(r"[a-z]+")
+
+
+def _casino_labels(names) -> set[str]:
+    """Registrable labels for the profile's casino names: 'stake.com' ->
+    'stake', 'lucky stars' -> 'luckystars'."""
+    out = set()
+    for n in names:
+        f = _fold(n).strip()
+        if not f:
+            continue
+        out.add(f.split(".")[0].replace(" ", "") if "." in f
+                else "".join(_NON_WORD.sub(" ", f).split()))
+    return out - {""}
+
+
+def gambling_word(text: str) -> bool:
+    """A label or code that names gambling: one of GAMBLING_WORDS in it,
+    or "bet" as a whole part or before digits (bet365), never inside
+    another word (alphabet, better)."""
+    t = _fold(text)
+    if any(w in t for w in GAMBLING_WORDS):
+        return True
+    parts = _LABEL_PARTS.findall(t)
+    return any(p in GAMBLING_SHORT for p in parts) or bool(
+        re.match(rf"(?:{'|'.join(GAMBLING_SHORT)})\d", t))
+
+
+def _url_host(match: str) -> tuple[str, str] | None:
+    """(registrable label, tld) of a matched link."""
+    s = _fold(match).replace(" dot ", ".").replace(" ", "")
+    s = re.sub(r"^https?:/*", "", s)
+    s = re.sub(r"^www\.", "", s)
+    host = re.split(r"[/?#@]", s, maxsplit=1)[0].strip(".")
+    labels = [x for x in host.split(".") if x]
+    if len(labels) < 2:
+        return None
+    return labels[-2], labels[-1]
+
+
+def casino_url(match: str, labels: set[str]) -> bool:
+    """A matched link that points at gambling (see above)."""
+    host = _url_host(match)
+    if host is None:
+        return False
+    label, tld = host
+    return (label in labels or tld in GAMBLING_TLDS
+            or gambling_word(label))
+
+
 # a promo word, then "code", then the code itself
 PROMO_RE = re.compile(
     r"(?<!\w)(promo|bonus|use|ref|referral|affiliate) ?code ?[:\-]? ?"
@@ -274,15 +358,15 @@ def _norm_ocr(text: str) -> str:
     return " ".join(s.split())
 
 
-def _promo_ok(m: re.Match, brand: set[str]) -> bool:
-    """The code has a digit, or is in capitals while the words before it
-    are not (it stands out); never the campaign's own brand."""
-    word, code = m.group(1), m.group(2)
-    if normalize_text(code) in brand:
+def _promo_ok(m: re.Match, brand: set[str], labels: set[str]) -> bool:
+    """A casino promo code: the code is a profile casino name (any case,
+    "USE CODE STAKE") or names gambling ("SPIN50"); never the campaign's
+    own brand. A sponsor code ("use code GAMER") is not a casino hit."""
+    code = normalize_text(m.group(2))
+    if code in brand:
         return False
-    if any(c.isdigit() for c in code):
-        return True
-    return code.isupper() and not word.isupper()
+    bare = re.sub(r"\d+$", "", code)
+    return code in labels or bare in labels or gambling_word(code)
 
 
 def find_casino(items, casino_terms, brand=()) -> list[dict]:
@@ -295,6 +379,7 @@ def find_casino(items, casino_terms, brand=()) -> list[dict]:
     names = [normalize_text(n) for n in casino_terms.get("names", ())]
     names = [n for n in names if n]
     own = {normalize_text(b) for b in brand} - {""}
+    labels = _casino_labels(casino_terms.get("names", ()))
     hits = []
     for t, group in frames_text(items).items():
         parts, spans, pos = [], [], 0
@@ -318,11 +403,12 @@ def find_casino(items, casino_terms, brand=()) -> list[dict]:
                 hits.append({"t": t, "kind": "name", "items": its})
         if casino_terms.get("url_pattern"):
             for m in URL_RE.finditer(line):
-                hits.append({"t": t, "kind": "url",
-                             "items": covered(m.start(), m.end())})
+                if casino_url(m.group(0), labels):
+                    hits.append({"t": t, "kind": "url",
+                                 "items": covered(m.start(), m.end())})
         if casino_terms.get("promo_code_pattern"):
             for m in PROMO_RE.finditer(line):
-                if _promo_ok(m, own):
+                if _promo_ok(m, own, labels):
                     hits.append({"t": t, "kind": "promo_code",
                                  "items": covered(m.start(), m.end())})
     return [h for h in hits if h["items"]]
