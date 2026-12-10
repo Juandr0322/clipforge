@@ -83,3 +83,5 @@
 2026-12-10 | F69 | reviewer | minor | truncation could cut the money figure; space before punctuation; sign and non-US currency prefixes; newline not stripped in default to_ass path (pre-existing)
 2026-12-10 | F69 | reviewer | major | (round 2) range hyphen read as negative ("$1,000-$2,000"); grand rule over-tightened ("won 50 grand today" lost); caption events overlap across card boundaries
 2026-12-10 | F69 | reviewer | minor | (round 2) long brand wider than safe zone; last event can end past clip duration
+2026-12-10 | F68 | reviewer | major-deferred | refine re-stretches capped clips past profile max_sec (60 -> 75 s); moved to F74 with refine.py in its area and a new acceptance criterion
+2026-12-10 | F68 | reviewer | minor | max_sec below MIN_CLIP_SEC not clamped; '"' in examples not escaped; over-broad question words
