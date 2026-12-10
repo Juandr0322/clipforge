@@ -20,7 +20,9 @@ from clipforge.highlight.backends import (
 )
 from clipforge.highlight.chunker import chunk_transcript
 from clipforge.highlight.run import highlight_job
-from clipforge.highlight.schema import MAX_CLIP_SEC, CandidateSet, ClipCandidate
+from clipforge.highlight.schema import (
+    MAX_CLIP_SEC, MIN_CLIP_SEC, CandidateSet, ClipCandidate,
+)
 from clipforge.transcribe.schema import Segment, Transcript, Word
 
 FIX = Path(__file__).parent / "fixtures"
@@ -447,3 +449,40 @@ def test_highlighter_subclass_with_profile_without_v2_times(tmp_path):
     m = highlight_job(job, Plain(), profile=SAMPLE)
     (c,) = CandidateSet.load(job / m.candidates_path).candidates
     assert (c.start, c.end) == (0.0, 60.0)
+
+
+# ------------------------------------------------- review follow-ups
+
+def test_tiny_cap_clamped_to_min_clip_length():
+    hints = {"max_sec": 5}
+    cs = CandidateSet(engine="x", source_duration_sec=600,
+                      candidates=[C(0, 0.0, 40.0, reaction_peak_t=20.0)])
+    (c,) = ps.score_candidates(cs, T([]), hints).candidates
+    assert c.duration == pytest.approx(MIN_CLIP_SEC)
+    assert ps.examples_text(dataclasses.replace(
+        SAMPLE, highlight=hints)).endswith(
+        f"never longer than {MIN_CLIP_SEC:g} seconds.")
+
+
+def test_examples_text_escapes_double_quotes():
+    p = dataclasses.replace(SAMPLE, highlight={"examples": [
+        {"kind": "quotable_question", "text": 'He said "all in" again'}]})
+    line = ps.examples_text(p).splitlines()[1]
+    assert line == "- quotable question: \"He said 'all in' again\""
+    assert line.count('"') == 2
+
+
+@pytest.mark.parametrize("text,is_q", [
+    ("Would you take it", True),
+    ("Was he serious", True),
+    ("why is it", True),
+    ("he won what?", True),
+    ("Was walking home", False),
+    ("What a spin", False),
+    ("How", False),
+])
+def test_question_needs_mark_or_pronoun_or_auxiliary(text, is_q):
+    assert ps._is_question(text) is is_q
+    pts = ps.hook_strength(T(words_at(0.0, text, step=0.2)), 0.0,
+                           30.0)["sub_scores"]["question"]["points"]
+    assert pts == (15 if is_q else 0)

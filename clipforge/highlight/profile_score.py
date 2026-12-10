@@ -9,15 +9,16 @@ here runs and candidates.json is exactly what it was before F68.
 With hints, after the engine has found its candidates:
 
 1. Cap. Only when the profile sets max_sec: a longer candidate is cut to
-   max_sec, centred on reaction_peak_t (or kept from its start when there
-   is no peak). When trigger_t..payoff_end_t fits in max_sec the window
+   max_sec (never below MIN_CLIP_SEC), centred on reaction_peak_t (or
+   kept from its start when there is no peak). When trigger_t..payoff_end_t fits in max_sec the window
    keeps all three; otherwise any of them left outside is cleared (never
    invented), as in the F54 trim.
 
 2. hook_strength, 0-100, from the first HOOK_WINDOW_SEC (1.5 s) of the clip:
      money   35  a money figure is spoken (common.textmatch.find_money)
      cue     25  a profile cue term is spoken (common.textmatch.contains_term)
-     question 15 the opening is a question ("?" or a question word first)
+     question 15 the opening is a question: a "?", or a question word
+                 followed by a pronoun or auxiliary ("would you", "is it")
      speech  15  first word at the clip start; linear to 0 at 1.5 s
      audio   10  loudness jump: peak RMS of the window over the clip's
                  median RMS, 1x -> 0, 2x or more -> 10. Read from the job's
@@ -51,7 +52,9 @@ import wave
 from pathlib import Path
 
 from clipforge.common.textmatch import contains_term, find_money
-from clipforge.highlight.schema import CandidateSet, ClipCandidate
+from clipforge.highlight.schema import (
+    MIN_CLIP_SEC, CandidateSet, ClipCandidate,
+)
 from clipforge.transcribe.schema import Transcript
 
 HOOK_WINDOW_SEC = 1.5
@@ -65,6 +68,10 @@ MAX_EXAMPLE_CHARS = 300
 QUESTION_WORDS = frozenset(
     "who what when where why how would will can could should do does did "
     "is are was were which".split())
+QUESTION_FOLLOWERS = frozenset(
+    "i you he she it we they this that there anyone someone anybody "
+    "somebody everyone people is are was were do does did can could will "
+    "would should have has had am be".split())
 _TIMES = ("trigger_t", "reaction_peak_t", "payoff_end_t")
 
 
@@ -89,7 +96,10 @@ def _max_sec(hints: dict) -> float | None:
     if isinstance(m, bool) or not isinstance(m, (int, float)):
         return None
     m = float(m)
-    return m if math.isfinite(m) and m > 0 else None
+    if not math.isfinite(m) or m <= 0:
+        return None
+    # never cut below a usable clip length (a 5 s cap gave 5 s clips)
+    return max(m, MIN_CLIP_SEC)
 
 
 def _clean(text, limit: int) -> str:
@@ -99,7 +109,8 @@ def _clean(text, limit: int) -> str:
         return ""
     s = "".join(" " if unicodedata.category(ch)[0] in "CZ" else ch
                 for ch in text[:limit * 4])
-    s = " ".join(s.split())
+    # double quotes would end the quoted example in the prompt block
+    s = " ".join(s.replace('"', "'").split())
     return s[:limit].rstrip()
 
 
@@ -207,8 +218,11 @@ def _window(t: Transcript, starts: list[float], a: float,
 def _is_question(text: str) -> bool:
     if "?" in text:
         return True
-    first = re.match(r"\W*(\w+)", text)
-    return bool(first) and first.group(1).casefold() in QUESTION_WORDS
+    # a question word only counts when a pronoun or auxiliary follows:
+    # "Was he there" is a question, "Was walking home" is not
+    m = re.match(r"\W*(\w+)\W+(\w+)", text)
+    return (bool(m) and m.group(1).casefold() in QUESTION_WORDS
+            and m.group(2).casefold() in QUESTION_FOLLOWERS)
 
 
 class _Audio:
