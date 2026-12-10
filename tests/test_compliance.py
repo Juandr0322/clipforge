@@ -438,10 +438,10 @@ def test_no_caption_skips_text_meme(tmp_path):
      "url"),
     ([{"t": 4, "text": "https://example.org/x", "box": [0.5, 0.5, .2, .05]}],
      "url"),
-    ([{"t": 4, "text": "CODE:", "box": [0.5, 0.5, 0.1, 0.05]},
+    ([{"t": 4, "text": "USE CODE:", "box": [0.5, 0.5, 0.1, 0.05]},
       {"t": 4, "text": "WIN500", "box": [0.61, 0.5, 0.1, 0.05]}],
      "promo_code"),
-    ([{"t": 4, "text": "promo code big", "box": [0.5, 0.5, 0.2, 0.05]}],
+    ([{"t": 4, "text": "promo code BIG", "box": [0.5, 0.5, 0.2, 0.05]}],
      "promo_code"),
 ])
 def test_casino_hits_flag_blur_and_route(tmp_path, items, kind):
@@ -462,8 +462,11 @@ def test_casino_hits_flag_blur_and_route(tmp_path, items, kind):
     assert "casino_footage" in tt["reason"]
 
 
-@pytest.mark.parametrize("text", ["break the code now", "code red",
-                                  "great stream", "3.5 seconds", "e.g. this"])
+@pytest.mark.parametrize("text", [
+    "break the code now", "code red", "great stream", "3.5 seconds",
+    "e.g. this", "I'm in. Me too", "it. Live now", "gg. Win next",
+    "ok. fun", "go. Us", "error code 404", "zip code 90210",
+    "use code for free", "USE CODE FOR FREE", "use code ACME"])
 def test_casino_no_false_hits(tmp_path, text):
     job = make_job(tmp_path)
     e = run(job, ocr=MockOCR([{"t": 3, "text": text}]))["clips"][0]
@@ -508,8 +511,8 @@ def _story(job, entry, cid=1):
 
 def test_storytime_tail_segments_pass(tmp_path):
     job = make_job(tmp_path)
-    _story(job, {"segments": [{"start": 0, "end": 20, "real": False},
-                              {"start": 20, "end": 23, "real": True}]})
+    _story(job, {"segments": [{"start": 0, "end": 7, "real": False},
+                              {"start": 7, "end": 10, "real": True}]})
     e = run(job)["clips"][0]
     t = chk(e, "storytime_tail")
     assert t["result"] == "pass" and t["value"]["method"] == "segments"
@@ -518,11 +521,14 @@ def test_storytime_tail_segments_pass(tmp_path):
 
 
 @pytest.mark.parametrize("segs", [
-    [{"start": 0, "end": 21, "real": False},
-     {"start": 21, "end": 23, "real": True}],          # only 2 s real
-    [{"start": 0, "end": 20, "real": True},
-     {"start": 20, "end": 23, "real": False}],         # synthetic ending
-    [{"start": 0, "end": 2, "real": True}],            # shorter than 2.5 s
+    [{"start": 0, "end": 8, "real": False},
+     {"start": 8, "end": 10, "real": True}],           # only 2 s real
+    [{"start": 0, "end": 7, "real": True},
+     {"start": 7, "end": 10, "real": False}],          # synthetic ending
+    [{"start": 0, "end": 2, "real": True}],            # real start only
+    # real at the end of the segment list but not of the 10 s clip
+    [{"start": 0, "end": 2, "real": False},
+     {"start": 2, "end": 6, "real": True}],
 ])
 def test_storytime_tail_segments_fail(tmp_path, segs):
     job = make_job(tmp_path)
@@ -536,8 +542,8 @@ def test_storytime_segments_from_edit_json(tmp_path):
     _story(job, {})
     (job / "renders").mkdir()
     (job / "renders" / "clip_001.edit.json").write_text(json.dumps(
-        {"segments": [{"start": 0, "end": 5, "real": False},
-                      {"start": 5, "end": 8, "real": True}]}),
+        {"segments": [{"start": 0, "end": 7, "real": False},
+                      {"start": 7, "end": 10, "real": True}]}),
         encoding="utf-8")
     assert chk(run(job)["clips"][0], "storytime_tail")["result"] == "pass"
 
@@ -632,7 +638,9 @@ def test_storytime_tail_perceptual_hash(tmp_path):
     good, bad = (chk(c, "storytime_tail") for c in data["clips"])
     assert good["result"] == "pass", good
     assert good["value"]["method"] == "perceptual_hash"
-    assert bad["result"] == "fail" and bad["strike"] is True
+    # no match is not proof of synthetic footage: skipped, never a strike
+    assert bad["result"] == "skipped" and bad["strike"] is False
+    assert bad["reason"] == C.R_TAIL_UNCONFIRMED
     assert not list(job.glob(".frames_*"))
 
 
@@ -715,12 +723,25 @@ def test_deep_checks_not_run_for_clip_at_max_strikes(tmp_path):
                classifier=cls, frames=frames)
     doomed, ok = data["clips"]
     assert doomed["at_max_strikes"] is True and doomed["strikes"] == 1
-    for n in ("brand_onscreen", "casino_terms", "storytime_tail"):
+    for n in ("brand_onscreen", "storytime_tail"):
         assert chk(doomed, n)["reason"] == C.R_DOOMED
     assert ok["at_max_strikes"] is False
-    assert ocr.calls == 2 and len(cls.calls) == 2
-    assert all(c[1] >= 20 for c in frames.calls)   # no frames for clip 1
+    # clip 1: casino only (routing safety); clip 2: brand window + casino
+    assert ocr.calls == 3 and len(cls.calls) == 2
+    assert [c[1:] for c in frames.calls] == [
+        (0.0, 10.0, 1.0), (20.0, 23.0, 2.0), (20.0, 30.0, 1.0)]
+    assert chk(doomed, "casino_terms")["result"] == "pass"
     assert "casino_footage" in ok["flags"]
+
+
+def test_doomed_clip_with_casino_still_flagged(tmp_path):
+    job = make_job(tmp_path, clips=[
+        {"id": 1, "start": 0, "end": 10, "hook": "free money now"}])
+    e = run(job, profile=make_profile(gate={"max_strikes": 1}),
+            ocr=MockOCR([{"t": 5, "text": "spinbet"}]))["clips"][0]
+    assert e["at_max_strikes"] is True
+    assert chk(e, "casino_terms")["result"] == "fail"
+    assert "casino_footage" in e["flags"] and "tt" not in allowed(e)
 
 
 def test_one_strike_under_default_max_still_runs_deep(tmp_path):
@@ -767,3 +788,195 @@ def test_normalize_text():
     assert C.normalize_text("Can\N{RIGHT SINGLE QUOTATION MARK}t") == "cant"
     assert C.normalize_text("Caf\N{LATIN SMALL LETTER E WITH ACUTE}") == "cafe"
     assert C.normalize_text(None) == "" and C.normalize_text(5) == ""
+
+
+# ------------------------------------------------- review round 1 (F71)
+
+def _acct(e, account):
+    return next(r for r in e["routing"] if r["account"] == account)
+
+
+def test_casino_unverified_blocks_tiktok_when_ocr_off(tmp_path):
+    job = make_job(tmp_path)
+    e = run(job, ocr=NoOCR())["clips"][0]
+    assert chk(e, "casino_terms")["result"] == "skipped"
+    assert "casino_unverified" in e["flags"]
+    tt = _acct(e, "tt")
+    assert tt["allowed"] is False and tt["reason"] == "casino check skipped"
+    assert tt["hashtags"] == [] and tt["caption"] == ""
+    assert allowed(e) == ["ig"]
+
+
+@pytest.mark.parametrize("why", ["no_proxy", "sample_failed"])
+def test_casino_unverified_on_other_skips(tmp_path, why):
+    job = make_job(tmp_path, proxy=why != "no_proxy")
+    frames = FakeFrames(fail=why == "sample_failed")
+    e = run(job, frames=frames)["clips"][0]
+    assert "casino_unverified" in e["flags"]
+    assert _acct(e, "tt")["allowed"] is False
+
+
+def test_no_casino_terms_means_no_unverified_flag(tmp_path):
+    job = make_job(tmp_path)
+    e = run(job, ocr=NoOCR(),
+            profile=make_profile(casino_terms=None))["clips"][0]
+    assert "casino_unverified" not in e["flags"]
+    assert allowed(e) == ["ig", "tt"]
+
+
+def test_casino_unverified_with_text_meme_keeps_meme_routing(tmp_path):
+    job = make_job(tmp_path, clips=[{"id": 1, "start": 0, "end": 10,
+                                     "hook": "meme"}])
+    cls = MockClassifier({"captions": {"meme": {"related": False}}})
+    e = run(job, ocr=NoOCR(), classifier=cls)["clips"][0]
+    assert e["flags"] == ["casino_unverified", "text_meme"]
+    assert allowed(e) == ["meme"]
+
+
+def test_casino_unverified_on_doomed_clip_with_ocr_off(tmp_path):
+    job = make_job(tmp_path, clips=[{"id": 1, "start": 0, "end": 10,
+                                     "hook": "free money"}])
+    e = run(job, ocr=NoOCR(),
+            profile=make_profile(gate={"max_strikes": 1}))["clips"][0]
+    assert e["at_max_strikes"] is True
+    assert _acct(e, "tt")["allowed"] is False
+
+
+@pytest.mark.parametrize("text,flagged", [
+    ("what's at stake", False), ("shuffle playlist", False),
+    ("high stakes", False), ("Stake.com", True), ("STAKE CASINO", True),
+    ("play on shuffle.com", True), ("ROOBET", True)])
+def test_profile_casino_names_are_brand_forms(text, flagged):
+    from clipforge.campaigns.profile import load_profile
+    prof = load_profile(
+        "togi", Path(__file__).resolve().parents[1] / "campaigns")
+    ct = {"names": prof.casino_terms["names"], "url_pattern": False,
+          "promo_code_pattern": False}
+    hits = C.find_casino([{"t": 1.0, "text": text, "box": [0, 0, .1, .1]}],
+                         ct)
+    assert bool(hits) is flagged
+
+
+def test_promo_code_needs_promo_word_and_a_real_code():
+    ct = {"names": [], "url_pattern": False, "promo_code_pattern": True}
+
+    def hit(text):
+        return bool(C.find_casino([{"t": 1, "text": text,
+                                    "box": [0, 0, .1, .1]}], ct, ["ACME"]))
+    assert hit("use code WIN500") and hit("Bonus code SPIN")
+    assert hit("promo code: lucky7")
+    for t in ("error code 404", "zip code 90210", "use code for free",
+              "USE CODE FOR FREE", "use code ACME", "code RED50"):
+        assert not hit(t), t
+
+
+@pytest.mark.parametrize("text", [
+    "stake.com", "https://example.org", "www . spin . bet",
+    "spinzone dot com", "visit Lucky-Spin.GG/promo"])
+def test_url_pattern_hits(text):
+    ct = {"names": [], "url_pattern": True, "promo_code_pattern": False}
+    assert C.find_casino([{"t": 1, "text": text, "box": [0, 0, .1, .1]}], ct)
+
+
+def test_spaced_letters_and_lookalikes_in_blocklist():
+    cyr_e = chr(0x0435)
+    assert C.blocklist_hits(["f r e e money"], ["free money"])
+    assert C.blocklist_hits(["fr" + cyr_e + cyr_e + " money"], ["free money"])
+    assert C.blocklist_hits(["a s s"], ["ass"])
+    assert not C.blocklist_hits(["first class", "a big bass"], ["ass"])
+    russian = chr(0x0441) + chr(0x0442) + chr(0x0430) + chr(0x0432)
+    assert C.normalize_text(russian) == russian      # real Cyrillic kept
+
+
+def test_classifier_junk_verdict_is_skipped(tmp_path):
+    class Junk(MockClassifier):
+        def related(self, *a, **k):
+            return None, "?"
+    job = make_job(tmp_path)
+    e = run(job, classifier=Junk())["clips"][0]
+    assert chk(e, "text_meme")["result"] == "skipped"
+    assert chk(e, "text_meme")["reason"] == C.R_CLASSIFIER_FAILED
+    assert "text_meme" not in e["flags"]
+
+
+@pytest.mark.parametrize("segs", [[], "x", [{"start": 0, "end": 1}],
+                                  [{"start": 5, "end": 1, "real": True}]])
+def test_junk_segments_are_skipped(tmp_path, segs):
+    job = make_job(tmp_path)
+    _story(job, {"segments": segs})
+    t = chk(run(job)["clips"][0], "storytime_tail")
+    assert t["result"] == "skipped" and t["reason"] == C.R_SEGMENTS_INVALID
+    assert t["strike"] is False
+
+
+def test_inputs_hash_tracks_ocr_state_proxy_and_story_video(tmp_path):
+    import os
+
+    class Off(MockOCR):
+        @property
+        def available(self):
+            return False
+
+        @property
+        def unavailable_reason(self):
+            return OCR_OFF
+    job = make_job(tmp_path)
+    (job / "st.mp4").write_bytes(b"v1")
+    _story(job, {"video": "st.mp4"})
+    h = [run(job, frames=FakeFrames(fail=True))["inputs_hash"]]
+    h.append(run(job, ocr=Off(), frames=FakeFrames(fail=True))["inputs_hash"])
+    (job / "proxy.mp4").write_bytes(b"a different proxy")
+    st = (job / "proxy.mp4").stat()
+    os.utime(job / "proxy.mp4", ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    h.append(run(job, ocr=Off(), frames=FakeFrames(fail=True))["inputs_hash"])
+    (job / "st.mp4").write_bytes(b"v2")
+    h.append(run(job, ocr=Off(), frames=FakeFrames(fail=True))["inputs_hash"])
+    assert len(set(h)) == 4
+
+
+def test_content_area_and_aspect_crops():
+    import numpy as np
+    img = np.zeros((100, 200, 3), np.uint8)
+    img[10:90, 50:150] = 200
+    assert C.content_area(img).shape[:2] == (80, 100)
+    assert C.content_area(np.zeros((50, 50), np.uint8)) is None
+    wide = np.zeros((90, 160), np.uint8)
+    crops = C.aspect_crops(wide, 9 / 16)
+    assert len(crops) == 5 and all(c.shape == (90, 51) for c in crops)
+    assert len(C.aspect_crops(wide, 16 / 9)) == 1
+    tall = np.zeros((160, 90), np.uint8)
+    assert all(c.shape == (51, 90) for c in C.aspect_crops(tall, 16 / 9))
+
+
+@needs_ffmpeg
+def test_storytime_tail_vertical_crop_matches_wide_proxy(tmp_path):
+    """A 9:16 clip whose ending is a centre crop of the 16:9 proxy passes;
+    a full-frame comparison could never match it."""
+    job = make_job(tmp_path)
+    proxy = job / "proxy.mp4"
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=size=640x360:rate=10:duration=8",
+            "-pix_fmt", "yuv420p", str(proxy))
+    synth = tmp_path / "synth.mp4"
+    _ffmpeg("-f", "lavfi", "-i", "smptebars=size=180x320:rate=10:duration=4",
+            "-pix_fmt", "yuv420p", str(synth))
+    tail = tmp_path / "tail.mp4"
+    _ffmpeg("-ss", "4", "-t", "3", "-i", str(proxy), "-vf",
+            "crop=202:360:219:0,scale=180:320,setsar=1", "-pix_fmt",
+            "yuv420p", str(tail))
+    lst = tmp_path / "list.txt"
+    lst.write_text(f"file '{synth.as_posix()}'\nfile '{tail.as_posix()}'\n",
+                   encoding="utf-8", newline="\n")
+    _ffmpeg("-f", "concat", "-safe", "0", "-i", str(lst), "-pix_fmt",
+            "yuv420p", str(job / "vert.mp4"))
+    (job / "refined.json").write_text(json.dumps({
+        "source_duration_sec": 8.0, "clips": [
+            {"id": 1, "candidate_id": 1, "start": 0.0, "end": 7.0,
+             "speech_start": 0.1, "speech_end": 6.9, "score": 80,
+             "hook": "", "type": "funny", "n_words": 1,
+             "segment_ids": [0]}]}), encoding="utf-8")
+    _story(job, {"video": "vert.mp4"})
+    from clipforge.compliance.engines import extract_frames
+    data = compliance_job(job, make_profile(casino_terms=None), NoOCR(),
+                          MockClassifier(), frames=extract_frames)
+    t = chk(data["clips"][0], "storytime_tail")
+    assert t["result"] == "pass", t

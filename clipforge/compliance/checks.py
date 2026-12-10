@@ -63,6 +63,9 @@ R_TAIL_REAL = "The clip ends with enough real source footage."
 R_TAIL_SYNTHETIC = "The clip does not end with enough real source footage."
 R_TAIL_TOO_SHORT = "The clip is shorter than the required real ending."
 R_NO_CLIP_VIDEO = "The storytime clip's video file is missing."
+R_SEGMENTS_INVALID = "The storytime segments are invalid."
+R_TAIL_UNCONFIRMED = ("The real ending could not be matched to the source "
+                      "video, so it is not confirmed.")
 R_BRAND_PRESENT = "The brand is spoken or on screen in the brand window."
 R_BRAND_OVERLAY = "The brand is missing, so a brand overlay will be added."
 R_BRAND_NO_OVERLAY = "The brand is missing and no overlay can be added."
@@ -109,7 +112,28 @@ def normalize_text(text) -> str:
     s = unicodedata.normalize("NFKD", s.casefold())
     s = "".join(ch for ch in s if not unicodedata.combining(ch))
     s = _APOSTROPHE.sub("", unicodedata.normalize("NFKC", s))
-    return " ".join(_NON_WORD.sub(" ", s).split())
+    words = [_unconfuse(w) for w in _NON_WORD.sub(" ", s).split()]
+    return _SPACED.sub(lambda m: m.group(0).replace(" ", ""), " ".join(words))
+
+
+# Cyrillic/Greek letters that look like Latin ones (lower case, after
+# casefold). Applied only to a word that also has a Latin letter or is
+# made only of look-alikes, so real Cyrillic text is left alone.
+_CONFUSABLES = {0x0430: "a", 0x0435: "e", 0x043e: "o", 0x0440: "p",
+                0x0441: "c", 0x0443: "y", 0x0445: "x", 0x0456: "i",
+                0x0455: "s", 0x0458: "j", 0x0501: "d", 0x04cf: "l",
+                0x03bf: "o", 0x03b1: "a", 0x03bd: "v"}
+# single letters split by spaces ("f r e e"): joined back into one word
+_SPACED = re.compile(r"(?<!\S)[^\W\d_](?: [^\W\d_]){2,}(?!\S)")
+
+
+def _unconfuse(word: str) -> str:
+    if not any(ord(c) in _CONFUSABLES for c in word):
+        return word
+    latin = any("a" <= c <= "z" for c in word)
+    if latin or all(ord(c) in _CONFUSABLES or c.isdigit() for c in word):
+        return word.translate(_CONFUSABLES)
+    return word
 
 
 def blocklist_hits(texts, blocklist) -> list[str]:
@@ -196,7 +220,9 @@ def check_text_meme(classifier, caption, transcript_text, brand) -> Check:
         return skipped(TEXT_MEME, LIGHT, R_CLASSIFIER_FAILED)
     if related is True:
         return Check(TEXT_MEME, LIGHT, "pass", R_RELATED)
-    return Check(TEXT_MEME, LIGHT, "fail", R_UNRELATED)
+    if related is False:
+        return Check(TEXT_MEME, LIGHT, "fail", R_UNRELATED)
+    return skipped(TEXT_MEME, LIGHT, R_CLASSIFIER_FAILED)
 
 
 # -------------------------------------------------------------- OCR helpers
@@ -225,34 +251,50 @@ def check_brand_onscreen(items, overlay) -> Check:
 # generic patterns: links and promo codes (the names come from the profile)
 _TLDS = ("com|net|org|io|gg|bet|casino|co|us|uk|xyz|vip|win|game|games|app|"
          "tv|live|club|fun|me|cc|ag|eu")
+# Spaces around the dot only after a scheme or www, or as "<name> dot com";
+# a bare link must be label.tld with no spaces, so sentences ("it. Live
+# now", "gg. Win next") never match.
 URL_RE = re.compile(
-    r"(?:https? ?: ?/ ?/ ?|www ?\. ?)[a-z0-9][\w\-./ ]*"
-    rf"|(?<![\w@])[a-z0-9](?:[a-z0-9-]{{0,61}}[a-z0-9])? ?\. ?(?:{_TLDS})(?![\w])")
+    r"(?:https? ?: ?/ ?/ ?|www ?\. ?)[a-z0-9][\w\-./]*"
+    rf"|(?<![\w@])[a-z0-9][a-z0-9-]{{0,61}} dot (?:{_TLDS})(?!\w)"
+    rf"|(?<![\w@.])[a-z0-9](?:[a-z0-9-]{{0,61}}[a-z0-9])?\.(?:{_TLDS})"
+    r"(?:/[\w\-./]*)?(?![\w])", re.IGNORECASE)
+# a promo word, then "code", then the code itself
 PROMO_RE = re.compile(
-    r"(?<!\w)(promo|bonus|use|ref|referral|affiliate)? ?code ?[:\-]? ?"
-    r"([a-z0-9]{3,20})(?!\w)")
+    r"(?<!\w)(promo|bonus|use|ref|referral|affiliate) ?code ?[:\-]? ?"
+    r"([A-Za-z0-9]{3,20})(?!\w)", re.IGNORECASE)
 
 
 def _norm_ocr(text: str) -> str:
-    """Like normalize_text but keeps the . : / - that links need."""
+    """NFKC, zero-width removed, whitespace collapsed; case and the
+    . : / - that links need are kept."""
     s = unicodedata.normalize("NFKC", text)
     s = _ZERO_WIDTH.sub("", s)
     s = "".join(ch for ch in s if unicodedata.category(ch) != "Cf")
-    return " ".join(s.casefold().split())
+    return " ".join(s.split())
 
 
-def _promo_ok(m: re.Match) -> bool:
-    return bool(m.group(1)) or any(c.isdigit() for c in m.group(2))
+def _promo_ok(m: re.Match, brand: set[str]) -> bool:
+    """The code has a digit, or is in capitals while the words before it
+    are not (it stands out); never the campaign's own brand."""
+    word, code = m.group(1), m.group(2)
+    if normalize_text(code) in brand:
+        return False
+    if any(c.isdigit() for c in code):
+        return True
+    return code.isupper() and not word.isupper()
 
 
-def find_casino(items, casino_terms) -> list[dict]:
+def find_casino(items, casino_terms, brand=()) -> list[dict]:
     """[{t, kind: name|url|promo_code, items: [ocr item, ...]}] for every
     casino name, link or promo code in a frame. Items of one frame are
-    joined in reading order, so a match may span several OCR words."""
+    joined in reading order, so a match may span several OCR words.
+    `brand` names (the campaign's own) are never a promo code."""
     if not casino_terms:
         return []
     names = [normalize_text(n) for n in casino_terms.get("names", ())]
     names = [n for n in names if n]
+    own = {normalize_text(b) for b in brand} - {""}
     hits = []
     for t, group in frames_text(items).items():
         parts, spans, pos = [], [], 0
@@ -280,7 +322,7 @@ def find_casino(items, casino_terms) -> list[dict]:
                              "items": covered(m.start(), m.end())})
         if casino_terms.get("promo_code_pattern"):
             for m in PROMO_RE.finditer(line):
-                if _promo_ok(m):
+                if _promo_ok(m, own):
                     hits.append({"t": t, "kind": "promo_code",
                                  "items": covered(m.start(), m.end())})
     return [h for h in hits if h["items"]]
@@ -358,10 +400,10 @@ def blur_boxes(hits, frame_step: float, source_size=None,
     return res
 
 
-def check_casino(items, casino_terms) -> tuple[Check, list[dict]]:
+def check_casino(items, casino_terms, brand=()) -> tuple[Check, list[dict]]:
     """(check, hits). 'fail' sets the casino_footage flag (routing and
     blur only, never a strike)."""
-    hits = find_casino(items, casino_terms)
+    hits = find_casino(items, casino_terms, brand)
     if hits:
         kinds = sorted({h["kind"] for h in hits})
         return Check(CASINO_TERMS, DEEP, "fail", R_CASINO_HIT,
@@ -420,6 +462,38 @@ def check_tail_segments(segments, duration: float,
                  R_TAIL_REAL if ok else R_TAIL_SYNTHETIC,
                  value={"tail_sec": tail, "method": "segments"},
                  strike=not ok)
+
+
+CONTENT_LEVEL = 24            # brighter than this is picture, not a bar
+ASPECT_POSITIONS = (0.0, 0.25, 0.5, 0.75, 1.0)
+
+
+def content_area(img):
+    """The image without letterbox/pillarbox bars (rows and columns that
+    are all near black); None when nothing is left."""
+    gray = img if img.ndim == 2 else img.max(axis=2)
+    rows = (gray > CONTENT_LEVEL).any(axis=1).nonzero()[0]
+    cols = (gray > CONTENT_LEVEL).any(axis=0).nonzero()[0]
+    if len(rows) < 8 or len(cols) < 8:
+        return None
+    return img[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+
+
+def aspect_crops(img, aspect: float) -> list:
+    """Crops of `img` at width/height `aspect`, slid across the long side
+    (a vertical clip is a crop of a wide source, not always centred)."""
+    h, w = img.shape[:2]
+    if aspect <= 0 or h < 2 or w < 2:
+        return []
+    if abs(w / h - aspect) < 0.02:
+        return [img]
+    if w / h > aspect:                       # source wider: slide across x
+        cw = max(2, round(h * aspect))
+        return [img[:, round((w - cw) * p):round((w - cw) * p) + cw]
+                for p in ASPECT_POSITIONS]
+    ch = max(2, round(w / aspect))
+    return [img[round((h - ch) * p):round((h - ch) * p) + ch, :]
+            for p in ASPECT_POSITIONS]
 
 
 HASH_MAX_DISTANCE = 10        # of 64 bits

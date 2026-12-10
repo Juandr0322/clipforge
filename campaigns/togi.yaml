@@ -69,7 +69,9 @@ caption_preset:
 # Third-party casino names, links and promo codes get blurred and route the
 # clip away from tiktok (never a strike on their own).
 casino_terms:
-  names: ["stake", "roobet", "rollbit", "duelbits", "gamdom", "shuffle"]
+  # brand or domain forms only: bare "stake" or "shuffle" are everyday words
+  names: ["stake.com", "stake casino", "stake.us", "roobet", "rollbit", "duelbits", "gamdom",
+          "shuffle.com", "shuffle casino"]
   url_pattern: true
   promo_code_pattern: true
 
