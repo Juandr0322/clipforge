@@ -78,3 +78,8 @@
 2026-12-10 | baseline | lead | minor | test_cli_init_list_check and test_cli_fetch_and_pipeline fail on the real clock: fixture campaign expired 2026-12-01
 2026-12-10 | F70 | reviewer | major | classifier fallback test built a real anthropic client; SDK finds creds via profiles/identity env, so a test could make a billed API call
 2026-12-10 | F70 | reviewer | minor | no timeout/retry cap or cache on classifier calls; Tesseract errors leak past OCRUnavailable; sample_frames name clash with reframe/core.py; mkdtemp OSError unmapped
+2026-12-10 | F66 | reviewer | minor | (round 2) an only_* rule turned off the kind default for all accounts; rules now only narrow
+2026-12-10 | F69 | reviewer | major | money matcher took "2024 grand prize" and "10:30 dollars" as money; non-monotonic word starts flickered/showed words early; headline overlapped brand/seam captions in stacked layouts at cam_share 0.20-0.29
+2026-12-10 | F69 | reviewer | minor | truncation could cut the money figure; space before punctuation; sign and non-US currency prefixes; newline not stripped in default to_ass path (pre-existing)
+2026-12-10 | F69 | reviewer | major | (round 2) range hyphen read as negative ("$1,000-$2,000"); grand rule over-tightened ("won 50 grand today" lost); caption events overlap across card boundaries
+2026-12-10 | F69 | reviewer | minor | (round 2) long brand wider than safe zone; last event can end past clip duration
