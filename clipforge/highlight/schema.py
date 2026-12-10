@@ -27,6 +27,9 @@ HookType = Literal["bold_claim", "question", "story_open", "contrarian",
                    "other"]
 HOOK_TYPES = frozenset(HookType.__args__)
 
+# Optional fields written only when a campaign profile has highlight hints.
+PROFILE_SCORE_FIELDS = ("hook_strength", "length_fit", "base_score")
+
 
 class StrangerCheck(BaseModel):
     """Would a viewer who knows nothing else about the video get this clip?
@@ -64,6 +67,20 @@ class ClipCandidate(BaseModel):
     context_setup: str | None = None     # one line of needed background
     hook_type: HookType | None = None
     stranger_check: StrangerCheck | None = None
+    # v3 (F68), only with profile hints; see highlight/profile_score.py.
+    # score is then the blend; base_score is the engine's own score.
+    hook_strength: int | None = Field(default=None, ge=0, le=100)
+    length_fit: int | None = Field(default=None, ge=0, le=100)
+    base_score: int | None = Field(default=None, ge=0, le=100)
+
+    @model_serializer(mode="wrap")
+    def _omit_unscored(self, handler):
+        # without profile hints the file stays byte-for-byte as before F68
+        d = handler(self)
+        for k in PROFILE_SCORE_FIELDS:
+            if d.get(k, 0) is None:
+                del d[k]
+        return d
 
     @model_validator(mode="after")
     def _valid(self):
