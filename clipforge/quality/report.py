@@ -18,7 +18,8 @@ from clipforge.refine.refine import RefinedSet
 from clipforge.review.store import job_lock, replace_with_retry
 
 SECTIONS = ("hook_score", "value_adds", "pacing_flags", "variants", "loop",
-            "exports", "audio_layer", "layout", "gate", "edit")
+            "exports", "audio_layer", "layout", "gate", "edit",
+            "compliance", "routing", "provenance", "hook_strength")
 
 
 class ClipReport(BaseModel):
@@ -35,6 +36,11 @@ class ClipReport(BaseModel):
     layout: Optional[dict[str, Any]] = None
     gate: Optional[dict[str, Any]] = None
     edit: Optional[dict[str, Any]] = None     # F64: hand edit
+    # F72, written by the gate for jobs with a campaign profile
+    compliance: Optional[dict[str, Any]] = None
+    routing: Optional[dict[str, Any]] = None
+    provenance: Optional[dict[str, Any]] = None
+    hook_strength: Optional[dict[str, Any]] = None   # F68 candidate score
 
 
 def report_path(job_dir: Path, clip_id: int) -> Path:
