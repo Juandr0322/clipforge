@@ -16,7 +16,7 @@ from clipforge.compliance.engines import (
     AnthropicClassifier, Classifier, Frame, HeuristicClassifier,
     MockClassifier, MockOCR, NoOCR, OCREngine, OCRUnavailable, TesseractOCR,
     classifier_engine_from_env, get_classifier, get_ocr, ocr_engine_from_env,
-    parse_classifier_reply, sample_frames)
+    parse_classifier_reply, extract_frames)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -186,30 +186,74 @@ def test_tesseract_without_program_is_unavailable(monkeypatch):
     assert not TesseractOCR().available
 
 
-def test_tesseract_reads_with_fake_module(monkeypatch, tmp_path):
-    import cv2
-    import numpy as np
-    img = tmp_path / "f.png"
-    cv2.imwrite(str(img), np.zeros((100, 200, 3), np.uint8))
+TESS_DATA = {"text": ["", "BIG50", "lowconf", "x"],
+             "conf": ["-1", "91.5", "20", "bad"],
+             "left": [0, 20, 0, 0], "top": [0, 50, 0, 0],
+             "width": [0, 100, 0, 0], "height": [0, 10, 0, 0]}
+
+
+def _fake_tesseract(monkeypatch, behave):
+    """Install a fake pytesseract; `behave(call_no)` returns data or raises.
+    image_to_data mirrors pytesseract 0.3's signature."""
     fake = types.ModuleType("pytesseract")
     fake.get_tesseract_version = lambda: "5.3"
     fake.Output = types.SimpleNamespace(DICT="dict")
     seen = []
 
-    def image_to_data(image, output_type=None):
-        seen.append((image.shape, output_type))
-        return {"text": ["", "BIG50", "lowconf", "x"],
-                "conf": ["-1", "91.5", "20", "bad"],
-                "left": [0, 20, 0, 0], "top": [0, 50, 0, 0],
-                "width": [0, 100, 0, 0], "height": [0, 10, 0, 0]}
+    def image_to_data(image, lang=None, config="", nice=0,
+                      output_type="string", timeout=0, pandas_config=None):
+        seen.append((image.shape, output_type, timeout))
+        return behave(len(seen))
     fake.image_to_data = image_to_data
     monkeypatch.setitem(sys.modules, "pytesseract", fake)
+    return seen
+
+
+@pytest.fixture
+def black_png(tmp_path):
+    import cv2
+    import numpy as np
+    img = tmp_path / "f.png"
+    cv2.imwrite(str(img), np.zeros((100, 200, 3), np.uint8))
+    return img
+
+
+def test_tesseract_reads_with_fake_module(monkeypatch, black_png):
+    seen = _fake_tesseract(monkeypatch, lambda n: TESS_DATA)
     ocr = TesseractOCR()
     assert ocr.available
-    out = ocr.read([Frame(t=2.0, path=img)])
+    out = ocr.read([Frame(t=2.0, path=black_png)])
     assert out == [{"text": "BIG50", "box": [0.1, 0.5, 0.5, 0.1],
                     "conf": 0.915, "t": 2.0}]
-    assert seen == [((100, 200, 3), "dict")]
+    assert seen == [((100, 200, 3), "dict", E.OCR_FRAME_TIMEOUT_SEC)]
+    assert ocr.frame_errors == []
+
+
+def test_tesseract_skips_failing_frames(monkeypatch, black_png, tmp_path):
+    def behave(n):
+        if n == 1:
+            raise RuntimeError("Tesseract process timeout")
+        return TESS_DATA
+    _fake_tesseract(monkeypatch, behave)
+    ocr = TesseractOCR()
+    frames = [Frame(t=1.0, path=black_png),
+              Frame(t=2.0, path=tmp_path / "missing.png"),
+              Frame(t=3.0, path=black_png)]
+    out = ocr.read(frames)
+    assert [r["t"] for r in out] == [3.0]
+    assert ocr.frame_errors == ["RuntimeError", "OSError"]
+
+
+def test_tesseract_every_frame_failing_is_unavailable(monkeypatch, black_png):
+    def behave(n):
+        raise OSError(f"tesseract crashed reading C:\\tmp\\{n}.png")
+    _fake_tesseract(monkeypatch, behave)
+    ocr = TesseractOCR()
+    with pytest.raises(OCRUnavailable) as ei:
+        ocr.read([Frame(t=1.0, path=black_png)] * 2)
+    assert str(ei.value) == E.OCR_FAILED
+    assert "\\" not in E.OCR_FAILED and "/" not in E.OCR_FAILED
+    assert ocr.read([]) == []
 
 
 def test_requirements_tesseract_is_commented_optional():
@@ -389,12 +433,66 @@ def test_anthropic_classifier_falls_back_on_api_error():
     assert "boom" not in reason and "/" not in reason
 
 
-def test_anthropic_classifier_falls_back_without_key(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
-    # client is built lazily; a missing key is an API error -> heuristic
+class NoKeyAnthropic:
+    """Stands in for anthropic.Anthropic: records constructor kwargs and
+    fails every call the way a missing key does. Never touches the network."""
+    made: list = []
+
+    def __init__(self, **kw):
+        NoKeyAnthropic.made.append(kw)
+        self.messages = self
+
+    def create(self, **kw):
+        raise TypeError("Could not resolve authentication method")
+
+
+@pytest.fixture
+def stub_sdk(monkeypatch):
+    import anthropic
+    NoKeyAnthropic.made = []
+    monkeypatch.setattr(anthropic, "Anthropic", NoKeyAnthropic)
+    monkeypatch.setattr(E, "_warned", set())
+    return NoKeyAnthropic
+
+
+def test_anthropic_classifier_falls_back_without_key(stub_sdk):
     ok, reason = AnthropicClassifier().related("bonus spin", TRANSCRIPT)
     assert ok is True and reason.startswith("model reply unusable")
+    assert stub_sdk.made == [{"timeout": 30, "max_retries": 1}]
+
+
+def test_lazy_client_kwargs_exist_in_real_sdk_signature():
+    import anthropic
+    params = inspect.signature(anthropic.Anthropic.__init__).parameters
+    assert {"timeout", "max_retries"} <= set(params)
+
+
+def test_missing_key_warns_once_per_process(stub_sdk, caplog):
+    caplog.set_level("WARNING", logger=E.__name__)
+    for i in range(3):
+        AnthropicClassifier().related(f"caption {i}", TRANSCRIPT)
+    warns = [r for r in caplog.records if "model call failed" in r.message]
+    assert len(warns) == 1
+    assert "/" not in warns[0].message and "\\" not in warns[0].message
+
+
+def test_anthropic_classifier_caches_per_instance():
+    fc = FakeClient(['{"related": true, "reason": "ok"}'])
+    c = AnthropicClassifier(client=fc)
+    for _ in range(3):
+        assert c.related("a", "b", ["Brand", "B"]) == (True, "ok")
+    c.related("a", "b", ("Brand", "B"))   # same aliases, tuple form
+    assert len(fc.calls) == 1
+    c.related("a", "other", ["Brand", "B"])
+    assert len(fc.calls) == 2
+    assert AnthropicClassifier(client=fc).related("a", "b", "x")
+    assert len(fc.calls) == 3
+
+
+def test_no_test_builds_a_real_client():
+    src = Path(__file__).read_text(encoding="utf-8")
+    assert "anthropic." + "Anthropic(" not in src
+    assert src.count("AnthropicClassifier(" + ")") == 2  # both use stub_sdk
 
 
 # -------------------------------------------------------- frame sampler
@@ -436,19 +534,19 @@ def _frame_no(path) -> int:
     (0.0, 0.5, 10, [0, 1, 2, 3, 4]),
     (3.5, 9.0, 2, [35]),                 # video ends at 4 s
 ])
-def test_sample_frames_pick_frame_on_screen(ramp_video, tmp_path,
+def test_extract_frames_pick_frame_on_screen(ramp_video, tmp_path,
                                             start, end, fps, want):
-    with sample_frames(ramp_video, start, end, fps, tmp_path) as frames:
+    with extract_frames(ramp_video, start, end, fps, tmp_path) as frames:
         got = [_frame_no(f.path) for f in frames]
         ts = [f.t for f in frames]
     assert got == want
     assert ts == [round(start + i / fps, 3) for i in range(len(want))]
 
 
-def test_sample_frames_deterministic_and_cleaned(ramp_video, tmp_path):
+def test_extract_frames_deterministic_and_cleaned(ramp_video, tmp_path):
     job = tmp_path / "job"
     job.mkdir()
-    with sample_frames(ramp_video, 1.0, 3.0, 2, job) as frames:
+    with extract_frames(ramp_video, 1.0, 3.0, 2, job) as frames:
         ts = [f.t for f in frames]
         assert ts == [1.0, 1.5, 2.0, 2.5]
         tmp_dir = frames[0].path.parent
@@ -458,26 +556,26 @@ def test_sample_frames_deterministic_and_cleaned(ramp_video, tmp_path):
             [round(t * FPS_SRC) for t in ts]
     assert not tmp_dir.exists()
     assert list(job.iterdir()) == []
-    with sample_frames(ramp_video, 1.0, 3.0, 2, job) as frames:
+    with extract_frames(ramp_video, 1.0, 3.0, 2, job) as frames:
         assert _digest(frames) == first
     assert list(job.iterdir()) == []
 
 
-def test_sample_frames_cleans_up_on_error(ramp_video, tmp_path):
+def test_extract_frames_cleans_up_on_error(ramp_video, tmp_path):
     with pytest.raises(KeyError):
-        with sample_frames(ramp_video, 0.0, 1.0, 4, tmp_path) as frames:
+        with extract_frames(ramp_video, 0.0, 1.0, 4, tmp_path) as frames:
             assert len(frames) == 4
             raise KeyError("caller failed")
     assert list(tmp_path.iterdir()) == []
 
 
-def test_sample_frames_bad_video_fixed_message(tmp_path):
+def test_extract_frames_bad_video_fixed_message(tmp_path):
     bad = tmp_path / "bad.mp4"
     bad.write_bytes(b"not a video")
     job = tmp_path / "job"
     job.mkdir()
     with pytest.raises(RuntimeError) as ei:
-        with sample_frames(bad, 0.0, 1.0, 1, job):
+        with extract_frames(bad, 0.0, 1.0, 1, job):
             pass
     assert str(ei.value) == E.SAMPLE_FAILED
     assert list(job.iterdir()) == []
@@ -487,14 +585,14 @@ def test_sample_frames_bad_video_fixed_message(tmp_path):
     (2, 1, 1), (-1, 1, 1), (0, 1, 0), (0, float("nan"), 1), (True, 2, 1),
     (0, 1, "2"),
 ])
-def test_sample_frames_rejects_bad_args(tmp_path, start, end, fps):
+def test_extract_frames_rejects_bad_args(tmp_path, start, end, fps):
     with pytest.raises(ValueError):
-        with sample_frames(tmp_path / "x.mp4", start, end, fps, tmp_path):
+        with extract_frames(tmp_path / "x.mp4", start, end, fps, tmp_path):
             pass
     assert list(tmp_path.iterdir()) == []
 
 
-def test_sample_frames_utf8_subprocess(monkeypatch, tmp_path):
+def test_extract_frames_utf8_subprocess(monkeypatch, tmp_path):
     seen = {}
 
     def fake_run(cmd, **kw):
@@ -502,13 +600,43 @@ def test_sample_frames_utf8_subprocess(monkeypatch, tmp_path):
         return types.SimpleNamespace(returncode=1, stderr="Ã©rror")
     monkeypatch.setattr(E.subprocess, "run", fake_run)
     with pytest.raises(RuntimeError):
-        with sample_frames(tmp_path / "v.mp4", 0, 1, 1, tmp_path):
+        with extract_frames(tmp_path / "v.mp4", 0, 1, 1, tmp_path):
             pass
     assert seen["encoding"] == "utf-8" and seen["text"] is True
 
 
 def test_mock_ocr_on_sampled_frames(ramp_video, tmp_path):
     ocr = MockOCR([{"t": 1.0, "text": "spinwin.example"}])
-    with sample_frames(ramp_video, 0.0, 2.0, 2, tmp_path) as frames:
+    with extract_frames(ramp_video, 0.0, 2.0, 2, tmp_path) as frames:
         hits = ocr.read(frames)
     assert [h["t"] for h in hits] == [1.0]
+
+
+def test_extract_frames_temp_dir_error_is_fixed_message(monkeypatch, tmp_path):
+    def denied(**kw):
+        raise PermissionError(13, "Access is denied", str(tmp_path))
+    monkeypatch.setattr(E.tempfile, "mkdtemp", denied)
+    with pytest.raises(RuntimeError) as ei:
+        with extract_frames(tmp_path / "v.mp4", 0, 1, 1, tmp_path):
+            pass
+    assert str(ei.value) == E.SAMPLE_FAILED
+    assert ei.value.__cause__ is None
+
+
+def test_extract_frames_sweeps_stale_temp_dirs(ramp_video, tmp_path):
+    import os
+    import time
+    stale = tmp_path / ".frames_killedrun"
+    (stale / "sub").mkdir(parents=True)
+    (stale / "f_000001.png").write_bytes(b"x")
+    old = time.time() - E.STALE_FRAMES_SEC - 60
+    os.utime(stale, (old, old))
+    fresh = tmp_path / ".frames_otherrun"      # may be in use: kept
+    fresh.mkdir()
+    keep = tmp_path / "clip_001.mp4"           # not ours: kept
+    keep.write_bytes(b"x")
+    os.utime(keep, (old, old))
+    with extract_frames(ramp_video, 0.0, 1.0, 1, tmp_path) as frames:
+        assert len(frames) == 1
+    assert not stale.exists()
+    assert fresh.is_dir() and keep.is_file()

@@ -32,6 +32,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Sequence
@@ -49,8 +51,12 @@ _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 OCR_OFF = "OCR is off (CLIPFORGE_OCR=none), so on-screen text checks are skipped."
 OCR_NOT_INSTALLED = ("Tesseract OCR is not installed, so on-screen text "
                      "checks are skipped.")
+OCR_FAILED = "OCR failed on every frame, so on-screen text checks are skipped."
 SAMPLE_FAILED = "Frames could not be sampled from the video."
+OCR_FRAME_TIMEOUT_SEC = 20       # per frame, passed to pytesseract
 _SEEK_MARGIN = 2.0      # seconds decoded before `start` (keeps the frame on screen)
+_FRAMES_PREFIX = ".frames_"
+STALE_FRAMES_SEC = 3600  # a temp frame dir this old is left over from a killed run
 
 
 # ------------------------------------------------------------ env parsing
@@ -96,16 +102,17 @@ def _num(v) -> float | None:
 @dataclass(frozen=True)
 class Frame:
     t: float        # seconds, absolute in the source video
-    path: Path      # PNG on disk (only valid inside sample_frames)
+    path: Path      # PNG on disk (only valid inside extract_frames)
 
 
 @contextlib.contextmanager
-def sample_frames(video, start: float, end: float, fps: float,
-                  job_dir) -> Iterator[list[Frame]]:
+def extract_frames(video, start: float, end: float, fps: float,
+                   job_dir) -> Iterator[list[Frame]]:
     """Extract frames at `fps` from [start, end) of `video` with ffmpeg
     into a temp dir under `job_dir`; yields the frames and deletes the
     dir on exit (also on error). Frame i is the frame on screen at
-    t = start + i / fps, for every t < end the video reaches."""
+    t = start + i / fps, for every t < end the video reaches. Temp dirs
+    left by a killed run (older than STALE_FRAMES_SEC) are swept first."""
     start, end, fps = _num(start), _num(end), _num(fps)
     if start is None or end is None or fps is None \
             or start < 0 or end <= start or fps <= 0:
@@ -115,7 +122,12 @@ def sample_frames(video, start: float, end: float, fps: float,
     # screen at each grid point (fps round=up: last frame at or before it;
     # start_time=0 keeps the grid anchored even if the first one is late).
     seek = max(0.0, start - _SEEK_MARGIN)
-    tmp = Path(tempfile.mkdtemp(prefix=".frames_", dir=str(job_dir)))
+    _sweep_stale_frames(Path(job_dir))
+    try:
+        tmp = Path(tempfile.mkdtemp(prefix=_FRAMES_PREFIX, dir=str(job_dir)))
+    except OSError as exc:
+        log.error("frame sampling: no temp dir (%s)", type(exc).__name__)
+        raise RuntimeError(SAMPLE_FAILED) from None
     try:
         cmd = ["ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
                "-ss", f"{seek:.6f}", "-i", str(video), "-an", "-sn",
@@ -139,6 +151,19 @@ def sample_frames(video, start: float, end: float, fps: float,
         yield frames
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _sweep_stale_frames(job_dir: Path) -> None:
+    """Best effort: delete `.frames_*` dirs a killed run left behind.
+    Recent ones are kept, since another extraction may be using them."""
+    now = time.time()
+    try:
+        old = [d for d in job_dir.glob(_FRAMES_PREFIX + "*")
+               if d.is_dir() and now - d.stat().st_mtime > STALE_FRAMES_SEC]
+    except OSError:
+        return
+    for d in old:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 # -------------------------------------------------------------------- OCR
@@ -268,29 +293,46 @@ class TesseractOCR(OCREngine):
         return "" if self.available else OCR_NOT_INSTALLED
 
     def read(self, frames: Sequence[Frame]) -> list[dict]:
+        """A frame that fails (unreadable image, Tesseract error or
+        timeout) is skipped and its error type kept in `frame_errors`;
+        if every frame fails, OCRUnavailable with a fixed sentence."""
         if self._pt is None:
             raise OCRUnavailable(OCR_NOT_INSTALLED)
         import cv2
-        out = []
+        out: list[dict] = []
+        self.frame_errors: list[str] = []
         for fr in frames:
-            img = cv2.imread(str(fr.path))
-            if img is None:
+            try:
+                img = cv2.imread(str(fr.path))
+                if img is None:
+                    raise OSError("unreadable frame")
+                out.extend(self._read_one(cv2, img, fr.t))
+            except Exception as exc:  # noqa: BLE001 - pytesseract/OS errors
+                self.frame_errors.append(type(exc).__name__)
+        if frames and len(self.frame_errors) == len(frames):
+            log.warning("tesseract: every frame failed (%s)",
+                        ", ".join(sorted(set(self.frame_errors))))
+            raise OCRUnavailable(OCR_FAILED)
+        return out
+
+    def _read_one(self, cv2, img, t: float) -> list[dict]:
+        h, w = img.shape[:2]
+        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        d = self._pt.image_to_data(rgb, output_type=self._pt.Output.DICT,
+                                   timeout=OCR_FRAME_TIMEOUT_SEC)
+        out = []
+        for i, text in enumerate(d.get("text", [])):
+            conf = _num(_float_or_none(d["conf"][i]))
+            if not isinstance(text, str) or not text.strip() \
+                    or conf is None or conf / 100.0 < self.min_conf:
                 continue
-            h, w = img.shape[:2]
-            rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-            d = self._pt.image_to_data(rgb, output_type=self._pt.Output.DICT)
-            for i, text in enumerate(d.get("text", [])):
-                conf = _num(_float_or_none(d["conf"][i]))
-                if not isinstance(text, str) or not text.strip() \
-                        or conf is None or conf / 100.0 < self.min_conf:
-                    continue
-                out.append({
-                    "text": text.strip(),
-                    "box": [d["left"][i] / w, d["top"][i] / h,
-                            d["width"][i] / w, d["height"][i] / h],
-                    "conf": round(min(conf / 100.0, 1.0), 3),
-                    "t": fr.t,
-                })
+            out.append({
+                "text": text.strip(),
+                "box": [d["left"][i] / w, d["top"][i] / h,
+                        d["width"][i] / w, d["height"][i] / h],
+                "conf": round(min(conf / 100.0, 1.0), 3),
+                "t": t,
+            })
         return out
 
 
@@ -469,6 +511,21 @@ def parse_classifier_reply(text) -> tuple[bool, str] | None:
     return data["related"], reason or "model gave no reason"
 
 
+CLIENT_TIMEOUT_SEC = 30
+CLIENT_MAX_RETRIES = 1
+_warned: set[str] = set()
+_warned_lock = threading.Lock()
+
+
+def _warn_once(msg: str) -> None:
+    """Log `msg` the first time this process sees it."""
+    with _warned_lock:
+        if msg in _warned:
+            return
+        _warned.add(msg)
+    log.warning(msg)
+
+
 class AnthropicClassifier(Classifier):
     """Claude decides. The client is created on first use (reads
     ANTHROPIC_API_KEY); any API error or unreadable reply falls back to
@@ -480,15 +537,26 @@ class AnthropicClassifier(Classifier):
         self.model = model
         self.name = f"anthropic/{model}"
         self._fallback = HeuristicClassifier()
+        self._cache: dict[tuple, tuple[bool, str]] = {}
 
     def _get_client(self):
         if self._client is None:
             import anthropic
-            self._client = anthropic.Anthropic()
+            self._client = anthropic.Anthropic(
+                timeout=CLIENT_TIMEOUT_SEC, max_retries=CLIENT_MAX_RETRIES)
         return self._client
 
     def related(self, caption: str, transcript: str,
                 brand: str | Sequence[str] = ()) -> tuple[bool, str]:
+        caption = caption if isinstance(caption, str) else ""
+        transcript = transcript if isinstance(transcript, str) else ""
+        key = (caption, transcript, tuple(_aliases(brand)))
+        if key not in self._cache:
+            self._cache[key] = self._ask(caption, transcript, brand)
+        return self._cache[key]
+
+    def _ask(self, caption: str, transcript: str,
+             brand) -> tuple[bool, str]:
         names = ", ".join(_aliases(brand)) or "(none)"
         extra = ({"workspace_id": self._workspace_id}
                  if self._workspace_id else {})
@@ -499,16 +567,15 @@ class AnthropicClassifier(Classifier):
                 system=CLASSIFIER_SYSTEM,
                 messages=[{"role": "user", "content": (
                     f"Brand names: {names}\n\n"
-                    f"Caption: {caption if isinstance(caption, str) else ''}"
-                    f"\n\nTranscript:\n"
-                    f"{transcript if isinstance(transcript, str) else ''}")}],
+                    f"Caption: {caption}\n\nTranscript:\n{transcript}")}],
                 **extra,
             )
             text = "".join(getattr(b, "text", "") for b in resp.content
                            if getattr(b, "type", None) == "text")
         except Exception as exc:  # noqa: BLE001 - never fail the job
-            log.warning("classifier: model call failed (%s)",
-                        type(exc).__name__)
+            # e.g. no API key: warned once per process, not once per clip
+            _warn_once(f"classifier: model call failed "
+                       f"({type(exc).__name__}); using the heuristic")
             text = None
         parsed = parse_classifier_reply(text)
         if parsed is not None:
