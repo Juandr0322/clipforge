@@ -1619,7 +1619,7 @@
         "shadow (default) changes no video; enforce removes only what decide() removes"
       ],
       "passes": false,
-      "notes": "P0-5c. Plan: docs/plans/togi-campaign.md. Open question O3: should brand_present be required for TOGI."
+      "notes": "P0-5c. Plan: docs/plans/togi-campaign.md. Open question O3: should brand_present be required for TOGI. From F68: add a hook_strength report section (quality/report.py SECTIONS + ClipReport) fed from the candidate's hook_strength {total, sub_scores}."
     },
     {
       "id": "F73",
@@ -1674,7 +1674,7 @@
         "full suite passes (about 1180 + new) and pyflakes is clean"
       ],
       "passes": false,
-      "notes": "P0 integration, one builder, wave 4: the only P0 feature that touches cli.py, pipeline.py and doctor.py. Plan: docs/plans/togi-campaign.md."
+      "notes": "P0 integration, one builder, wave 4: the only P0 feature that touches cli.py, pipeline.py and doctor.py. Plan: docs/plans/togi-campaign.md. From F68: pass profile= to highlight_job and append examples_text(profile) to style_hint; make refine respect the profile max_sec (no stretching past 60 s); load_examples in highlight/backends.py should read utf-8-sig and the prompt's 90 s should follow the profile cap."
     },
     {
       "id": "F75",
