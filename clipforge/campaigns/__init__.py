@@ -21,6 +21,14 @@ later edits to campaigns.json never change a finished job). Its disclosure
 text is drawn on every clip, its music rule switches off the added music bed
 (F48) unless the brief allows music ("added_music_ok"; leaving music_rule out
 means no added music), and its recipe is the job's default recipe.
+
+Two optional fields (F66): "profile" names a campaign profile file
+(campaigns/<name>.yaml in the repo, see profile.py) that says how clips are
+made and routed, and "sources" lists extra allowlisted intake sources:
+[{"kind": "youtube", "channel": "@handle"},
+ {"kind": "dropbox", "url": "https://www.dropbox.com/scl/fo/..."}].
+Sources stay in the workspace file because a Dropbox shared link works like
+a password; they are never copied into a job's campaign.json.
 """
 from __future__ import annotations
 
@@ -28,7 +36,7 @@ import json
 import math
 import os
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 from pathlib import Path
 
@@ -45,17 +53,24 @@ _CHANNEL_RE = re.compile(r"[a-z0-9_][a-z0-9_-]{1,39}")
 _FIELDS = ("id", "platform", "channels", "brief_url", "rate_per_1k",
            "cap_per_clip", "min_payout", "budget_left", "post_platforms",
            "disclosure_text", "music_rule", "min_sec", "max_sec", "expires",
-           "recipe")
+           "recipe", "profile", "sources")
 # A brief that says nothing about music gets none added: campaign clips are
 # commercial use, platform libraries are not cleared for them, and the
 # clipper carries the music risk (Content Rewards Creator Terms).
-_OPTIONAL = {"recipe": None, "music_rule": "no_added_music"}
+_OPTIONAL = {"recipe": None, "music_rule": "no_added_music",
+             "profile": None, "sources": ()}
+SOURCE_KINDS = ("youtube", "dropbox")
+# @handle, or a channel id (UC + 22 characters)
+_YT_CHANNEL_RE = re.compile(r"@[A-Za-z0-9._-]{3,30}|UC[A-Za-z0-9_-]{22}")
+_DROPBOX_PREFIX = "https://www.dropbox.com/"
 
 # Fixed sentences: shown to Diego and recorded in manifests, never with paths
 CAMPAIGN_UNKNOWN = ("That campaign is not in campaigns.json. Add it, then "
                     "run the job again.")
 CAMPAIGN_FILE_BAD = ("campaigns.json could not be read. Run `clipforge "
                      "campaigns check` to see what is wrong.")
+CAMPAIGN_PROFILE_BAD = ("That campaign's profile could not be loaded. Run "
+                        "`clipforge campaigns check` to see what is wrong.")
 
 
 class CampaignError(ValueError):
@@ -101,6 +116,16 @@ class Campaign:
     max_sec: float
     expires: str               # YYYY-MM-DD, last day the campaign is open
     recipe: str | None = None
+    profile: str | None = None
+    # ((kind, channel-or-url), ...); see _sources
+    sources: tuple[tuple[str, str], ...] = ()
+    # The validated Profile, loaded once when the campaign is resolved, so
+    # every job snapshot of this Campaign is the same and writing one never
+    # reads the profile file. profile_problem is set instead when the file
+    # did not load: only this campaign is refused (CAMPAIGN_PROFILE_BAD).
+    profile_data: object = field(default=None, compare=False, repr=False)
+    profile_problem: str | None = field(default=None, compare=False,
+                                        repr=False)
 
     def expired(self, today: date | None = None) -> bool:
         return (today or date.today()) > date.fromisoformat(self.expires)
@@ -115,12 +140,23 @@ class Campaign:
             out.append(f"expired on {self.expires}")
         if self.budget_left <= 0:
             out.append("no budget left")
+        if self.profile_problem:
+            out.append(f"profile could not be loaded: {self.profile_problem}")
         return out
 
     def to_json(self) -> dict:
         d = asdict(self)
+        del d["profile_data"], d["profile_problem"]
         d["channels"] = list(self.channels)
         d["post_platforms"] = list(self.post_platforms)
+        # entries without the F66 fields serialize exactly as before
+        if self.profile is None:
+            del d["profile"]
+        del d["sources"]
+        if self.sources:
+            d["sources"] = [{"kind": k, ("channel" if k == "youtube"
+                                         else "url"): v}
+                            for k, v in self.sources]
         return d
 
 
@@ -168,7 +204,40 @@ def _str_list(where, d, key, check, what):
     return tuple(out)
 
 
-def _parse_one(raw, index: int) -> Campaign:
+def _sources(where, raw) -> tuple[tuple[str, str], ...]:
+    """Validated intake sources. Errors never echo the value: a Dropbox
+    shared link is a credential."""
+    if not isinstance(raw, list):
+        _fail(where, "sources", "must be a list")
+    out = []
+    for i, s in enumerate(raw):
+        f = f"sources[{i}]"
+        if not isinstance(s, dict) or s.get("kind") not in SOURCE_KINDS:
+            _fail(where, f, 'must be {"kind": "youtube", "channel": ...} '
+                  'or {"kind": "dropbox", "url": ...}')
+        key = "channel" if s["kind"] == "youtube" else "url"
+        for k in s:
+            if k not in ("kind", key):
+                _fail(where, f"{f}.{k}", f"is not a {s['kind']} source field")
+        v = s.get(key)
+        if not isinstance(v, str):
+            _fail(where, f"{f}.{key}", "is missing")
+        v = v.strip()
+        if key == "channel":
+            if _YT_CHANNEL_RE.fullmatch(v) is None:
+                _fail(where, f"{f}.channel",
+                      "must be a YouTube @handle or channel id")
+        elif (not v.startswith(_DROPBOX_PREFIX) or len(v) > 500
+              or any(ch.isspace() or ord(ch) < 32 for ch in v)):
+            _fail(where, f"{f}.url",
+                  f"must be a link starting with {_DROPBOX_PREFIX}")
+        if (s["kind"], v) not in out:
+            out.append((s["kind"], v))
+    return tuple(out)
+
+
+def _parse_one(raw, index: int, profiles_dir: Path | None = None,
+               check_profile: bool = True) -> Campaign:
     where = f"campaign #{index + 1}"
     if not isinstance(raw, dict):
         raise CampaignError(f"{CAMPAIGNS_FILE}: {where} must be an object")
@@ -214,6 +283,21 @@ def _parse_one(raw, index: int) -> Campaign:
             load_recipe(recipe)
         except RecipeError:
             _fail(where, "recipe", "is not a recipe in clipforge/recipes/files")
+    profile = raw.get("profile")
+    profile_data = profile_problem = None
+    if profile is not None:
+        if not is_safe_id(profile):
+            _fail(where, "profile", "must be a profile name (lowercase "
+                  "letters, digits, '-' or '_')")
+        if check_profile:
+            # a broken profile refuses only this campaign (profile_problem),
+            # never the whole campaigns.json
+            from clipforge.campaigns.profile import ProfileError, load_profile
+            try:
+                profile_data = load_profile(profile, profiles_dir)
+            except ProfileError as exc:
+                profile_problem = str(exc)
+    sources = _sources(where, raw["sources"]) if "sources" in raw else ()
     return Campaign(
         id=raw["id"], platform=raw["platform"], channels=channels,
         brief_url=url, rate_per_1k=_num(where, raw, "rate_per_1k"),
@@ -224,15 +308,19 @@ def _parse_one(raw, index: int) -> Campaign:
         disclosure_text=_str(where, raw, "disclosure_text",
                              DISCLOSURE_MAX_CHARS),
         music_rule=music, min_sec=min_sec, max_sec=max_sec, expires=exp,
-        recipe=recipe)
+        recipe=recipe, profile=profile, sources=sources,
+        profile_data=profile_data, profile_problem=profile_problem)
 
 
 def campaigns_path(workspace: Path) -> Path:
     return Path(workspace) / CAMPAIGNS_FILE
 
 
-def load_campaigns(workspace: Path) -> list[Campaign]:
-    """Every campaign in the workspace file ([] when there is no file)."""
+def load_campaigns(workspace: Path,
+                   profiles_dir: Path | None = None) -> list[Campaign]:
+    """Every campaign in the workspace file ([] when there is no file).
+    A named profile is loaded once here from profiles_dir (default: repo
+    campaigns/); one that does not load marks only its own campaign."""
     path = campaigns_path(workspace)
     if not path.exists():
         return []
@@ -255,7 +343,7 @@ def load_campaigns(workspace: Path) -> list[Campaign]:
                                 "allowed at the top level")
     out, seen = [], set()
     for i, raw in enumerate(data["campaigns"]):
-        c = _parse_one(raw, i)
+        c = _parse_one(raw, i, profiles_dir)
         if c.id in seen:
             raise CampaignError(f"{CAMPAIGNS_FILE}: campaign id '{c.id}' "
                                 "is used twice")
@@ -269,9 +357,12 @@ def _reject_constant(name):
                         "number")
 
 
-def get_campaign(workspace: Path, campaign_id: str) -> Campaign:
-    for c in load_campaigns(workspace):
+def get_campaign(workspace: Path, campaign_id: str,
+                 profiles_dir: Path | None = None) -> Campaign:
+    for c in load_campaigns(workspace, profiles_dir):
         if c.id == campaign_id:
+            if c.profile_problem:
+                raise CampaignRefused(CAMPAIGN_PROFILE_BAD)
             return c
     raise CampaignRefused(CAMPAIGN_UNKNOWN)
 
@@ -289,6 +380,9 @@ def check_capture(c: Campaign, channel, today: date | None = None) -> str:
     if c.budget_left <= 0:
         raise CampaignRefused("That campaign has no budget left, so "
                               "ClipForge will not record for it.")
+    if c.profile_problem or (c.profile is not None
+                             and c.profile_data is None):
+        raise CampaignRefused(CAMPAIGN_PROFILE_BAD)
     return ch
 
 
@@ -306,10 +400,21 @@ def template() -> dict:
 
 # ------------------------------------------------------------ job record
 def write_job_campaign(job_dir: Path, c: Campaign) -> None:
+    """Snapshot the campaign (and, F66, the Profile loaded with it) on a
+    job, so later edits to campaigns.json or the profile file never change
+    a finished job. Never reads the profile file: every job made from one
+    resolved Campaign gets the same snapshot. Intake sources are left out
+    (a Dropbox link is a credential). A campaign whose profile did not load
+    is refused (CAMPAIGN_PROFILE_BAD) before anything is written."""
+    record: dict = {"id": c.id, "campaign": c.to_json()}
+    record["campaign"].pop("sources", None)
+    if c.profile is not None:
+        if c.profile_data is None or c.profile_problem:
+            raise CampaignRefused(CAMPAIGN_PROFILE_BAD)
+        record["profile"] = c.profile_data.to_json()
     path = Path(job_dir) / RECORD_NAME
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps({"id": c.id, "campaign": c.to_json()},
-                              indent=2) + "\n", encoding="utf-8",
+    tmp.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8",
                    newline="\n")
     os.replace(tmp, path)
 
@@ -320,10 +425,16 @@ def read_job_campaign(job_dir: Path) -> Campaign | None:
     path = Path(job_dir) / RECORD_NAME
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return _parse_one(data["campaign"], 0)
+        # the profile itself is snapshotted next to the campaign, so a
+        # profile file edited or removed later does not matter here
+        c = _parse_one(data["campaign"], 0, check_profile=False)
     except (OSError, ValueError, RecursionError, KeyError, TypeError,
             CampaignError):
         return None
+    if c.profile is not None:
+        from clipforge.campaigns.profile import profile_from_record
+        c = replace(c, profile_data=profile_from_record(data))
+    return c
 
 
 def job_campaign_id(job_dir: Path) -> str | None:
@@ -333,7 +444,8 @@ def job_campaign_id(job_dir: Path) -> str | None:
 
 __all__ = [
     "Campaign", "CampaignError", "CampaignRefused", "CAMPAIGN_FILE_BAD",
+    "CAMPAIGN_PROFILE_BAD",
     "CAMPAIGN_UNKNOWN", "campaign_from_env", "campaigns_path", "check_capture",
-    "get_campaign", "is_safe_id", "load_campaigns",
+    "get_campaign", "is_safe_id", "SOURCE_KINDS", "load_campaigns",
     "normalize_channel", "read_job_campaign", "template", "write_job_campaign",
 ]
