@@ -1499,7 +1499,7 @@
         "dedupe: workspace/intake_index.json maps sha256 -> job id, read and written under review.store.job_lock with os.replace; the same bytes from two sources make one job; re-running the same intake creates nothing new",
         "each new job has campaign.json (with profile snapshot) and provenance.json {kind, url, item, channel, sha256, fetched_at, campaign}; a failed ingest leaves no half-made job and reports a fixed sentence"
       ],
-      "passes": false,
+      "passes": true,
       "notes": "P0-2. Plan: docs/plans/togi-campaign.md. Needs SPEC amendment A2 before use on real sources. No Dropbox API token: the public shared-link download only. CLI command `clipforge intake` is added in F74."
     },
     {
@@ -1523,7 +1523,7 @@
         "examples_text(profile) turns profile examples (kinds such as dollar_figure, win_loss_reaction, absurd_flex, quotable_question) into one guidance block for the existing style_hint path; the mock highlighter makes no call; no API in tests",
         "re-running highlight on a finished job is still a no-op"
       ],
-      "passes": false,
+      "passes": true,
       "notes": "P0-3. Plan: docs/plans/togi-campaign.md. The TOGI examples are profile data. Pipeline wiring (passing the hints, appending to style_hint) is in F74."
     },
     {
@@ -1594,7 +1594,7 @@
         "storytime_tail: a clip of kind ai_storytime passes only if its last 2.5 s are real source footage (segments in edit.json, or perceptual-hash match of the last frames against the job proxy); ClipForge's own renders are 'skipped: no synthetic footage'",
         "missing input (no transcript, OCR unavailable, no proxy) -> that check 'skipped', never a crash; one test per check with mock engines"
       ],
-      "passes": false,
+      "passes": true,
       "notes": "P0-5b. Plan: docs/plans/togi-campaign.md. Casino and text-meme results are routing flags, never deletions. Pipeline wiring in F74. Open minors after review: dotted letters (f.u.c.k) not caught by blocklist; casinos not named in the profile slip through (betway.com, casino.guru, 'bonus code FREE100'); spinner.com hits on 'spin'. Mitigation: list partner/competitor casino names in the profile."
     },
     {
