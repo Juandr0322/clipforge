@@ -64,7 +64,7 @@ caption_preset:
   label: togi_headline
   brand_text: "TOGI"
   accent_color: "#FFD400"
-  headline_template: "{brand} | {money}"
+  headline_template: "{brand} | {figure}"
 
 # Third-party casino names, links and promo codes get blurred and route the
 # clip away from tiktok (never a strike on their own).

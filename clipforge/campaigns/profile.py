@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import string
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -38,6 +39,11 @@ MAX_FILE_BYTES = 256 * 1024
 ACCOUNT_KINDS = ("main", "ai_storytime", "text_meme")
 FLAGS = ("casino_footage", "text_meme", "ai_storytime")
 CAPTION_BASES = ("headline_bar",)
+# {name} fields a caption preset's headline_template may use (F69 renders
+# it); {figure} is required
+HEADLINE_FIELDS = ("brand", "figure")
+HEADLINE_REQUIRED = "figure"
+SUPPORTED_VERSIONS = (1,)
 RULE_ACTIONS = ("exclude_platforms", "exclude_accounts", "only_platforms",
                 "only_accounts", "only_kinds")
 HASHTAG_MIN, HASHTAG_MAX = 8, 12
@@ -364,7 +370,9 @@ def _caption_preset(v: _V, raw) -> dict:
                    "headline_template"), ("base", "label"))
     if raw["base"] not in CAPTION_BASES:
         v.fail(f"{f}.base", f"must be one of: {', '.join(CAPTION_BASES)}")
-    out = {"base": raw["base"], "label": v.ident(f"{f}.label", raw["label"])}
+    # label is a display name (shown in reports), not an identifier
+    out = {"base": raw["base"], "label": v.text(f"{f}.label", raw["label"],
+                                                 60)}
     if "brand_text" in raw:
         out["brand_text"] = v.text(f"{f}.brand_text", raw["brand_text"], 40)
     if "accent_color" in raw:
@@ -374,8 +382,21 @@ def _caption_preset(v: _V, raw) -> dict:
                    "(quoted, or YAML reads it as a comment)")
         out["accent_color"] = c.upper()
     if "headline_template" in raw:
-        out["headline_template"] = v.text(f"{f}.headline_template",
-                                          raw["headline_template"], 120)
+        t = v.text(f"{f}.headline_template", raw["headline_template"], 120)
+        try:
+            parts = list(string.Formatter().parse(t))
+        except ValueError:
+            parts = None
+        if parts is None or any(
+                fld is not None and (fld not in HEADLINE_FIELDS or spec
+                                     or conv)
+                for _lit, fld, spec, conv in parts):
+            v.fail(f"{f}.headline_template", "may only use the fields "
+                   + ", ".join("{" + x + "}" for x in HEADLINE_FIELDS))
+        if HEADLINE_REQUIRED not in {fld for _l, fld, _s, _c in parts}:
+            v.fail(f"{f}.headline_template",
+                   "must contain {" + HEADLINE_REQUIRED + "}")
+        out["headline_template"] = t
     return out
 
 
@@ -417,6 +438,13 @@ def _milestones(v: _V, raw) -> tuple[dict, ...]:
 
 def parse_profile(data, source: str) -> Profile:
     """Validate a profile mapping. `source` names the file in errors."""
+    try:
+        return _parse_profile(data, source)
+    except RecursionError:
+        raise ProfileError(f"{source}: is nested too deeply") from None
+
+
+def _parse_profile(data, source: str) -> Profile:
     v = _V(source)
     if not isinstance(data, dict):
         raise ProfileError(f"{source}: top level must be a mapping")
@@ -426,7 +454,11 @@ def parse_profile(data, source: str) -> Profile:
                "in .env, never in a profile")
     v.obj("", data, _TOP, _REQUIRED)
     name = v.ident("name", data["name"])
-    version = v.num("version", data["version"], lo=1, whole=True)
+    version = v.num("version", data["version"], whole=True)
+    if version not in SUPPORTED_VERSIONS:
+        v.fail("version", "must be "
+               + " or ".join(str(x) for x in SUPPORTED_VERSIONS)
+               + " (the profile format this ClipForge reads)")
     accounts = _accounts(v, data["accounts"])
     return Profile(
         name=name, version=version, accounts=accounts,
@@ -447,13 +479,28 @@ def parse_profile(data, source: str) -> Profile:
 
 
 # ------------------------------------------------------------ loading
+def _reject_anchors(text: str, name: str) -> None:
+    """Refuse YAML anchors and aliases (&x / *x): they hide where a value
+    comes from and an alias bomb can expand to gigabytes. Only the parser
+    runs here (events, no objects are built); safe_load comes after."""
+    for event in yaml.parse(text, Loader=yaml.SafeLoader):
+        if isinstance(event, yaml.AliasEvent) or \
+                getattr(event, "anchor", None) is not None:
+            mark = event.start_mark
+            raise ProfileError(f"{name}: uses a YAML anchor or alias (line "
+                               f"{mark.line + 1}); write the value out "
+                               "instead")
+
+
 def load_profile_file(path: Path) -> Profile:
     path = Path(path)
     try:
         if path.stat().st_size > MAX_FILE_BYTES:
             raise ProfileError(f"{path.name}: file is too large")
         # utf-8-sig: PowerShell 5 adds a BOM to files Diego edits by hand
-        data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+        text = path.read_text(encoding="utf-8-sig")
+        _reject_anchors(text, path.name)
+        data = yaml.safe_load(text)
     except ProfileError:
         raise
     except yaml.YAMLError as exc:
@@ -484,21 +531,31 @@ def load_profile(name: str, directory: Path | None = None) -> Profile:
     return load_profile_file(d / f"{name}{SUFFIX}")
 
 
+def profile_from_record(record) -> Profile | None:
+    """The Profile in a parsed campaign.json record, or None when there is
+    none or it is junk (never raises)."""
+    try:
+        raw = record["profile"]
+        return parse_profile(raw, RECORD_NAME) if raw is not None else None
+    except (KeyError, TypeError, IndexError, ValueError, RecursionError,
+            CampaignError):
+        return None
+
+
 def read_job_profile(job_dir: Path) -> Profile | None:
     """The profile snapshot in a job's campaign.json, or None when there is
     none or it is junk (never raises: a damaged record never fails a stage)."""
     try:
         data = json.loads((Path(job_dir) / RECORD_NAME)
                           .read_text(encoding="utf-8"))
-        raw = data["profile"]
-        return parse_profile(raw, RECORD_NAME) if raw is not None else None
-    except (OSError, ValueError, RecursionError, KeyError, TypeError,
-            CampaignError):
+    except (OSError, ValueError, RecursionError):
         return None
+    return profile_from_record(data)
 
 
 __all__ = [
     "ACCOUNT_KINDS", "Account", "FLAGS", "Hashtags", "Overlay", "Profile",
     "ProfileError", "PROFILES_DIR", "Rule", "load_profile",
-    "load_profile_file", "parse_profile", "profile_names", "read_job_profile",
+    "load_profile_file", "parse_profile", "profile_from_record",
+    "profile_names", "read_job_profile",
 ]

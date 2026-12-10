@@ -14,8 +14,9 @@ import pytest
 import yaml
 
 from clipforge.campaigns import (
-    CampaignError, campaigns_path, get_campaign, load_campaigns,
-    read_job_campaign, write_job_campaign,
+    CAMPAIGN_PROFILE_BAD, CampaignError, CampaignRefused, campaigns_path,
+    check_capture, get_campaign, load_campaigns, read_job_campaign,
+    write_job_campaign,
 )
 from clipforge.campaigns import profile as profile_mod
 from clipforge.campaigns.profile import (
@@ -87,7 +88,6 @@ def test_repo_profile_dir_is_default(tmp_path):
 @pytest.mark.parametrize("field,value,needle", [
     ("profile", "../evil", "field 'profile'"),
     ("profile", True, "field 'profile'"),
-    ("profile", "missing", "field 'profile'"),
     ("sources", "nope", "field 'sources'"),
     ("sources", [{"kind": "ftp", "url": "x"}], "field 'sources[0]'"),
     ("sources", [{"kind": "youtube", "channel": "no spaces"}],
@@ -109,19 +109,34 @@ def test_bad_profile_or_sources(tmp_path, field, value, needle):
     assert "rlkey" not in msg and "evil.com" not in msg
 
 
-def test_broken_profile_file_rejects_campaign(tmp_path):
+@pytest.mark.parametrize("profile,problem", [
+    ("sample", "sample.yaml: field 'version'"),
+    ("missing", "profile 'missing' is not a file in campaigns/"),
+])
+def test_broken_profile_refuses_only_its_campaign(tmp_path, profile, problem):
     pdir = _write_profile(tmp_path / "p", dict(SAMPLE, version="x"))
-    with pytest.raises(CampaignError) as e:
-        load_campaigns(_ws(tmp_path, dict(GOOD, profile="sample")),
-                       profiles_dir=pdir)
-    assert "field 'profile'" in str(e.value)
-    assert "sample.yaml: field 'version'" in str(e.value)
+    other = dict(GOOD, id="other", expires="2099-01-01")
+    _ws(tmp_path, dict(GOOD, profile=profile, expires="2099-01-01"), other)
+    bad, ok = load_campaigns(tmp_path, profiles_dir=pdir)
+    assert problem in bad.profile_problem
+    assert any(problem in p for p in bad.problems())
+    assert ok.profile_problem is None and ok.problems() == []
+    with pytest.raises(CampaignRefused) as e:
+        get_campaign(tmp_path, "ron-launch", pdir)
+    assert str(e.value) == CAMPAIGN_PROFILE_BAD
+    with pytest.raises(CampaignRefused) as e:
+        check_capture(bad, "ron")
+    assert str(e.value) == CAMPAIGN_PROFILE_BAD
+    assert check_capture(get_campaign(tmp_path, "other", pdir), "ron") == "ron"
+    with pytest.raises(CampaignRefused):
+        write_job_campaign(tmp_path / "p", bad)
+    assert not (tmp_path / "p" / "campaign.json").exists()
 
 
 # ---------------------------------------------------- profile loader
 def test_fixture_loads_and_normalizes():
     p = load_profile("sample", FIX)
-    assert p.name == "sample" and p.version == 2
+    assert p.name == "sample" and p.version == 1
     assert [a.id for a in p.accounts] == ["main_ig", "main_tt", "main_yt",
                                           "story", "memes"]
     assert p.account("main_yt").rpm == 0.0
@@ -134,6 +149,15 @@ def test_fixture_loads_and_normalizes():
     assert p.milestones == ({"views": 1000000, "label": "1M"},
                             {"views": 5000000})
     assert parse_profile(p.to_json(), "x.yaml") == p
+
+
+def test_caption_preset_label_is_a_display_name(tmp_path):
+    d = copy.deepcopy(SAMPLE)
+    d["caption_preset"]["label"] = "Sample Headline"
+    d["caption_preset"]["headline_template"] = "{figure}!"
+    p = load_profile("sample", _write_profile(tmp_path, d))
+    assert p.caption_preset["label"] == "Sample Headline"
+    assert p.caption_preset["headline_template"] == "{figure}!"
 
 
 def test_minimal_profile(tmp_path):
@@ -165,8 +189,45 @@ def test_uses_safe_load_only():
     src = (REPO / "clipforge" / "campaigns" / "profile.py").read_text(
         encoding="utf-8")
     assert "yaml.safe_load(" in src
-    assert not re.search(r"yaml\.(load|unsafe_load|full_load)\(", src)
-    assert "Loader" not in src
+    assert not re.search(r"yaml\.(load|unsafe_load|full_load|load_all)\(",
+                         src)
+    # yaml.SafeLoader is used only by the anchor pre-scan (yaml.parse)
+    assert not re.search(r"yaml\.(Full|Unsafe)?Loader\b", src)
+    assert re.findall(r"Loader\s*=\s*([\w.]+)", src) == ["yaml.SafeLoader"]
+    assert "yaml.parse(" in src
+
+
+@pytest.mark.parametrize("raw", [
+    "base: &b {text: x}\nother: *b\n",
+    "name: &n sample\n",
+    "a: &a [1]\nb: [*a, *a, *a]\n",
+])
+def test_yaml_anchors_and_aliases_rejected(tmp_path, raw):
+    with pytest.raises(ProfileError) as e:
+        load_profile("sample", _write_profile(tmp_path, None, raw=raw))
+    assert str(e.value).startswith("sample.yaml: uses a YAML anchor or alias")
+
+
+def test_alias_bomb_rejected_before_expansion(tmp_path, monkeypatch):
+    lines = ["a0: &a0 [x, x, x, x, x, x, x, x, x, x]"]
+    for i in range(1, 9):
+        lines.append(f"a{i}: &a{i} [" + ", ".join([f"*a{i-1}"] * 10) + "]")
+    calls = []
+    monkeypatch.setattr(profile_mod.yaml, "safe_load",
+                        lambda *a, **k: calls.append(1))
+    with pytest.raises(ProfileError, match="anchor or alias"):
+        load_profile("sample", _write_profile(tmp_path, None,
+                                              raw="\n".join(lines) + "\n"))
+    assert calls == []
+
+
+def test_deep_nesting_is_a_profile_error():
+    deep = node = {}
+    for _ in range(5000):
+        node["x"] = {}
+        node = node["x"]
+    with pytest.raises(ProfileError, match="nested too deeply"):
+        parse_profile(dict(SAMPLE, highlight=deep), "sample.yaml")
 
 
 def test_python_tag_not_executed(tmp_path):
@@ -206,6 +267,8 @@ BAD = [
     (("version",), True, "version"),
     (("version",), 1.5, "version"),
     (("version",), 0, "version"),
+    (("version",), 2, "version"),
+    (("version",), "1", "version"),
     (("version",), _DEL, "version"),
     (("name",), True, "name"),
     (("accounts",), [], "accounts"),
@@ -265,7 +328,33 @@ BAD = [
     (("highlight", "max_sec"), 30, "highlight.max_sec"),
     (("highlight", "max_sec"), True, "highlight.max_sec"),
     (("caption_preset", "base"), "karaoke", "caption_preset.base"),
-    (("caption_preset", "label"), "Bad Label", "caption_preset.label"),
+    (("caption_preset", "label"), True, "caption_preset.label"),
+    (("caption_preset", "label"), 12, "caption_preset.label"),
+    (("caption_preset", "label"), " ", "caption_preset.label"),
+    (("caption_preset", "headline_template"), "{brand} {figure} {views}",
+     "caption_preset.headline_template"),
+    (("caption_preset", "headline_template"), "{money} {figure}",
+     "caption_preset.headline_template"),
+    (("caption_preset", "headline_template"), "{hook} {figure}",
+     "caption_preset.headline_template"),
+    (("caption_preset", "headline_template"), "{brand}",
+     "caption_preset.headline_template"),
+    (("caption_preset", "headline_template"), "no fields",
+     "caption_preset.headline_template"),
+    (("caption_preset", "headline_template"), "{figure.__class__}",
+     "caption_preset.headline_template"),
+    (("caption_preset", "headline_template"), "{0}",
+     "caption_preset.headline_template"),
+    (("caption_preset", "headline_template"), "{}",
+     "caption_preset.headline_template"),
+    (("caption_preset", "headline_template"), "{figure:>10}",
+     "caption_preset.headline_template"),
+    (("caption_preset", "headline_template"), "{figure!r}",
+     "caption_preset.headline_template"),
+    (("caption_preset", "headline_template"), "{brand} {figure",
+     "caption_preset.headline_template"),
+    (("caption_preset", "headline_template"), True,
+     "caption_preset.headline_template"),
     (("caption_preset", "label"), _DEL, "caption_preset.label"),
     (("caption_preset", "accent_color"), "yellow",
      "caption_preset.accent_color"),
@@ -403,6 +492,8 @@ def test_togi_profile_values():
     assert p.hashtags.min_total <= len(p.hashtags.pick()) <= 12
     assert p.caption_preset["label"] == "togi_headline"
     assert p.caption_preset["base"] == "headline_bar"
+    assert p.caption_preset["headline_template"] == "{brand} | {figure}"
+    assert p.version == 1
     assert p.caption_blocklist
 
 
@@ -423,23 +514,51 @@ def test_snapshot_has_validated_profile(tmp_path):
     c = _campaign(tmp_path, profile="sample")
     job = tmp_path / "job"
     job.mkdir()
-    write_job_campaign(job, c, profiles_dir=FIX)
+    write_job_campaign(job, c)
     data = json.loads((job / "campaign.json").read_text(encoding="utf-8"))
     assert data["profile"] == load_profile("sample", FIX).to_json()
     assert read_job_profile(job) == load_profile("sample", FIX)
-    assert read_job_campaign(job) == c
+    back = read_job_campaign(job)
+    assert back == c and back.profile_data == c.profile_data
 
 
-def test_snapshot_survives_profile_edits(tmp_path):
-    pdir = shutil.copytree(FIX, tmp_path / "p")
+def test_snapshot_twice_gives_identical_bytes(tmp_path):
     c = _campaign(tmp_path, profile="sample")
-    job = tmp_path / "job"
-    job.mkdir()
-    write_job_campaign(job, c, profiles_dir=pdir)
-    before = read_job_profile(job)
+    write_job_campaign(tmp_path, c)
+    first = (tmp_path / "campaign.json").read_bytes()
+    write_job_campaign(tmp_path, c)
+    assert (tmp_path / "campaign.json").read_bytes() == first
+    assert b"\r\n" not in first
+
+
+def test_profile_edit_after_resolution_keeps_segment_snapshots(tmp_path,
+                                                               monkeypatch):
+    # a recording resolves the campaign once, then writes one job per
+    # segment; editing or breaking the profile mid-recording must neither
+    # crash later segments nor give them a different snapshot
+    pdir = shutil.copytree(FIX, tmp_path / "p")
+    (c,) = load_campaigns(_ws(tmp_path, dict(GOOD, profile="sample")),
+                          profiles_dir=pdir)
+    jobs = [tmp_path / f"s{i:03d}" for i in range(3)]
+    for j in jobs:
+        j.mkdir()
+    write_job_campaign(jobs[0], c)
+    d = copy.deepcopy(SAMPLE)
+    d["accounts"][0]["rpm"] = 9.0
+    _write_profile(pdir, d)
+    write_job_campaign(jobs[1], c)
+    (pdir / "sample.yaml").write_text("version: [broken\n", encoding="utf-8")
+
+    def boom(*a, **k):
+        raise AssertionError("write_job_campaign read the profile file")
+    monkeypatch.setattr(profile_mod, "load_profile", boom)
+    monkeypatch.setattr(profile_mod, "load_profile_file", boom)
+    write_job_campaign(jobs[2], c)
+    snaps = [(j / "campaign.json").read_bytes() for j in jobs]
+    assert snaps[0] == snaps[1] == snaps[2]
+    assert read_job_profile(jobs[2]).account("main_ig").rpm == 0.2
     (pdir / "sample.yaml").unlink()
-    assert read_job_profile(job) == before
-    assert read_job_campaign(job).profile == "sample"
+    assert read_job_campaign(jobs[2]).profile == "sample"
 
 
 def test_snapshot_leaves_out_sources(tmp_path):
@@ -481,10 +600,12 @@ def test_read_job_profile_never_raises(tmp_path, raw):
     assert read_job_profile(tmp_path) is None
 
 
-def test_write_job_campaign_fails_when_profile_gone(tmp_path):
-    c = _campaign(tmp_path, profile="sample")
-    with pytest.raises(CampaignError):
-        write_job_campaign(tmp_path, c, profiles_dir=tmp_path / "empty")
+def test_write_job_campaign_refuses_unloaded_profile(tmp_path):
+    from dataclasses import replace
+    c = replace(_campaign(tmp_path, profile="sample"), profile_data=None)
+    with pytest.raises(CampaignRefused) as e:
+        write_job_campaign(tmp_path, c)
+    assert str(e.value) == CAMPAIGN_PROFILE_BAD
     assert not (tmp_path / "campaign.json").exists()
 
 
