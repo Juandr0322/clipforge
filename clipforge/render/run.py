@@ -26,7 +26,8 @@ from clipforge.render.overlays import (
     context_event, sanitize_text, valid_rel_time,
 )
 from clipforge.render.render import (
-    RenderError, make_contact_sheet, render_clip, verify_render,
+    RenderError, blur_boxes_for_clip, blur_filter, make_contact_sheet,
+    render_clip, verify_render,
 )
 from clipforge.audio.layer import AudioLayerConfig
 from clipforge.transcribe.schema import Transcript
@@ -170,6 +171,59 @@ def _record(job_dir: Path, clip_id: int, section: str, value) -> None:
               file=sys.stderr)
 
 
+_CUT_TOLERANCE = 0.05     # s: compliance clip vs refined clip times
+
+
+def _blur_entry(applied: bool, reason: str, **kw) -> dict:
+    return {"name": "logo_blur", "applied": applied, "reason": reason, **kw}
+
+
+def _plan_blur(job_dir: Path, clip, src_w: int, src_h: int):
+    """F73: (blur_vf or None, value_adds row or None) for one clip, from
+    the job's compliance.json (F71). No file: (None, None), the render is
+    unchanged. A junk file, a stale entry or junk boxes: no blur and a row
+    saying why; never raises."""
+    try:
+        from clipforge.compliance.run import FILE_NAME, load_compliance
+        if not (job_dir / FILE_NAME).exists():
+            return None, None
+        data = load_compliance(job_dir)
+        if data is None:
+            return None, _blur_entry(False, "compliance.json is unreadable "
+                                     "or invalid; nothing blurred")
+        entry = next((c for c in data["clips"] if isinstance(c, dict)
+                      and not isinstance(c.get("id"), bool)
+                      and c.get("id") == clip.id), None)
+        if entry is None:
+            return None, _blur_entry(False, "no compliance entry for this "
+                                     "clip; nothing blurred")
+        s, e = entry.get("start"), entry.get("end")
+        if not (_num(s) and _num(e)
+                and abs(s - clip.start) <= _CUT_TOLERANCE
+                and abs(e - clip.end) <= _CUT_TOLERANCE):
+            return None, _blur_entry(False, "compliance.json is for another "
+                                     "cut of this clip; nothing blurred")
+        raw = []
+        for a in entry.get("actions") or []:
+            if isinstance(a, dict) and a.get("type") == "blur_boxes" \
+                    and isinstance(a.get("boxes"), list):
+                raw.extend(a["boxes"])
+        if not raw:
+            return None, _blur_entry(False, "no boxes flagged for this clip")
+        boxes = blur_boxes_for_clip(raw, src_w, src_h, clip.start,
+                                    clip.end - clip.start)
+        if not boxes:
+            return None, _blur_entry(False, "flagged boxes were empty or "
+                                     "outside the clip; nothing blurred",
+                                     flagged=len(raw))
+        return blur_filter(boxes), _blur_entry(
+            True, "compliance boxes blurred on the source frame",
+            boxes=len(boxes), flagged=len(raw))
+    except Exception:  # noqa: BLE001 - a bad file must not fail a render
+        return None, _blur_entry(False, "blur could not be planned; "
+                                 "nothing blurred")
+
+
 def _plan_audio(clip, fields: dict, entries: list, card: float,
                 cfg: AudioLayerConfig, lib, norm: Path, words, key: str,
                 renders: Path):
@@ -287,6 +341,10 @@ def render_job(job_dir: str | Path, force: bool = False,
                       fps=m.ingest.normalized_fps, ass_path=ass_path)
             if stack_vf is not None:
                 kw["stack_vf"] = stack_vf
+            blur_vf, blur_row = _plan_blur(job_dir, clip, kw["src_w"],
+                                           kw["src_h"])
+            if blur_vf is not None:
+                kw["blur_vf"] = blur_vf
             try:
                 zoom, ov_ass, card, entries = _plan_extras(
                     clip, v2.get(clip.id, {}), cfg, renders,
@@ -333,13 +391,19 @@ def render_job(job_dir: str | Path, force: bool = False,
                 # last resort: the face-tracked crop, so a bad layout never
                 # fails the stage
                 attempts.append(("face", None))
+            if blur_vf is not None:
+                # last resort: no blur, so the blur never fails the stage
+                # (the report says it was not applied)
+                attempts.append(("noblur", None))
             clip_layout = layout.report() if layout is not None else None
             try:
                 for i, (kind, lay) in enumerate(attempts):
                     try:
-                        if kind == "face":
+                        if kind in ("face", "noblur"):
+                            drop = ("stack_vf",) if kind == "face" \
+                                else ("stack_vf", "blur_vf")
                             face_kw = {k: v for k, v in kw.items()
-                                       if k != "stack_vf"}
+                                       if k not in drop}
                             render_clip(norm, out, clip.start, clip.end,
                                         crop, **face_kw)
                             verify_render(out, clip.end - clip.start)
@@ -366,7 +430,13 @@ def render_job(job_dir: str | Path, force: bool = False,
                                 if kind != "plain" or plain else
                                 "the render with extras failed; plain cut "
                                 "used without added audio"}
-                    if kind == "face":
+                    if kind == "noblur":
+                        blur_row = _blur_entry(
+                            False, "the blurred render failed; rendered "
+                            "without blur", boxes=0,
+                            flagged=blur_row.get("flagged", 0))
+                    if kind in ("face", "noblur") \
+                            and clip_layout is not None:
                         clip_layout = {**clip_layout, "applied": False,
                                        "name": "face_crop",
                                        "reason": "the stacked render failed; "
@@ -374,7 +444,11 @@ def render_job(job_dir: str | Path, force: bool = False,
                         arep = {**(arep or {}), "applied": False, "reason":
                                 "the stacked render failed; plain cut used "
                                 "without added audio"}
-                    if kind in ("plain", "face") and not plain:
+                    elif kind == "noblur":
+                        arep = {**(arep or {}), "applied": False, "reason":
+                                "the blurred render failed; plain cut used "
+                                "without added audio"}
+                    if kind in ("plain", "face", "noblur") and not plain:
                         # extras must never fail the stage: plain cut used
                         entries = [{"name": e["name"], "applied": False,
                                     "reason": "extras failed, rendered "
@@ -410,6 +484,8 @@ def render_job(job_dir: str | Path, force: bool = False,
                 entries.append({"name": "disclosure", "applied": True,
                                 "reason": "campaign ad disclosure, top left, "
                                           "whole clip", "text": disc})
+            if blur_row is not None:
+                entries.append(blur_row)
             _record_value_adds(job_dir, clip.id, entries)
             _record(job_dir, clip.id, "audio_layer", arep)
             if clip_layout is not None:
