@@ -47,6 +47,77 @@ BASE_CHECK_ORDER = ["media_readable", "duration_limits", "campaign_rules",
                     "stranger_check", "loudness_peak", "hook_score"]
 NEW = list(COMPLIANCE_CHECKS)        # blocklist_hit, brand_present, ...
 
+# Captured by running BASE's gate.py (shadow, no campaign) on the fixture
+# job below: per clip, (gate section without checks, checks as (name, kind,
+# result, value, threshold, reason)). gate_log rows follow from them.
+_NC = "no campaign on this job"
+_DB = "decided before this check"
+BASE_GATES = {
+    0: ({"decision": "keep", "max_strikes": 2, "mode": "shadow",
+         "removed": False, "strikes": 1, "why": "kept"}, [
+        ("media_readable", "hard", "pass", True, True, ""),
+        ("duration_limits", "hard", "skipped", None, None, _NC),
+        ("campaign_rules", "hard", "skipped", None, None, _NC),
+        ("duplicate", "hard", "pass", None, 0.5, ""),
+        ("speech_first_3s", "soft", "pass", 7, 1, ""),
+        ("words_per_sec", "soft", "pass", 2.17, 1.2, ""),
+        ("stranger_check", "soft", "skipped", None, None,
+         "the highlight model gave no stranger check"),
+        ("loudness_peak", "soft", "fail", 0.03, 6.0, "no loud moment"),
+        ("hook_score", "soft", "pass", 70, 50, "")]),
+    1: ({"decision": "remove", "max_strikes": 2, "mode": "shadow",
+         "removed": False, "strikes": 0, "why": "hard fail: duplicate"}, [
+        ("media_readable", "hard", "pass", True, True, ""),
+        ("duration_limits", "hard", "skipped", None, None, _NC),
+        ("campaign_rules", "hard", "skipped", None, None, _NC),
+        ("duplicate", "hard", "fail", "clip 0", 0.5, "overlaps clip 0"),
+        ("speech_first_3s", "soft", "not_run", None, None, _DB),
+        ("words_per_sec", "soft", "not_run", None, None, _DB),
+        ("stranger_check", "soft", "not_run", None, None, _DB),
+        ("loudness_peak", "soft", "not_run", None, None, _DB),
+        ("hook_score", "soft", "not_run", None, None, _DB)]),
+}
+# gate_log.csv rows of the same run, time column left out:
+# (clip, check, kind, value, threshold, result, strikes_so_far, decision)
+BASE_ROWS = [
+    ("0", "media_readable", "hard", "True", "True", "pass", "0", "keep"),
+    ("0", "duration_limits", "hard", "", "", "skipped", "0", "keep"),
+    ("0", "campaign_rules", "hard", "", "", "skipped", "0", "keep"),
+    ("0", "duplicate", "hard", "", "0.5", "pass", "0", "keep"),
+    ("0", "speech_first_3s", "soft", "7", "1", "pass", "0", "keep"),
+    ("0", "words_per_sec", "soft", "2.17", "1.2", "pass", "0", "keep"),
+    ("0", "stranger_check", "soft", "", "", "skipped", "0", "keep"),
+    ("0", "loudness_peak", "soft", "0.03", "6.0", "fail", "1", "keep"),
+    ("0", "hook_score", "soft", "70", "50", "pass", "1", "keep"),
+    ("1", "media_readable", "hard", "True", "True", "pass", "0", "remove"),
+    ("1", "duration_limits", "hard", "", "", "skipped", "0", "remove"),
+    ("1", "campaign_rules", "hard", "", "", "skipped", "0", "remove"),
+    ("1", "duplicate", "hard", "clip 0", "0.5", "fail", "0", "remove"),
+] + [("1", n, "soft", "", "", "not_run", "0", "remove")
+     for n in BASE_CHECK_ORDER[4:]]
+# routing of the test profile below for an unverified main clip
+UNVERIFIED_ROUTING = {
+    "ig": (True, "ok"), "tt": (False, "casino check skipped"),
+    "yt": (True, "ok"),
+    "story": (False, "clip is main; account posts ai_storytime clips only"),
+    "meme": (False, "clip is main; account posts text_meme clips only")}
+
+
+def _base_gate_section(cid):
+    head, checks = BASE_GATES[cid]
+    return {**head, "checks": [
+        dict(zip(("name", "kind", "result", "value", "threshold",
+                  "reason"), c)) for c in checks]}
+
+
+def _log_tuples(job_dir):
+    for r in _rows(job_dir):
+        assert (r["job"], r["campaign"], r["mode"]) == ("gjob", "",
+                                                        "shadow")
+    return [(r["clip"], r["check"], r["kind"], r["value"], r["threshold"],
+             r["result"], r["strikes_so_far"], r["decision"])
+            for r in _rows(job_dir)]
+
 
 # ------------------------------------------------------------- profiles
 def profile_dict(**over):
@@ -242,6 +313,45 @@ def _base_and_new(rendered, tmp_path, base_gate, prepare=lambda j: None,
     base_gate.gate_job(a, mode="shadow")
     gate_job(b, mode="shadow", **kw)
     return a, b
+
+
+def _assert_base_capture(job_dir):
+    reps = {r["clip_id"]: r for r in _reports(job_dir).values()}
+    assert set(reps) == set(BASE_GATES)
+    for cid, rep in reps.items():
+        assert rep["gate"] == _base_gate_section(cid)
+    with open(job_dir.parent / LOG_FILE, encoding="utf-8") as fh:
+        assert fh.readline().rstrip("\n") == ",".join(BASE_COLUMNS)
+    assert _log_tuples(job_dir) == BASE_ROWS
+
+
+def test_no_profile_matches_hard_coded_base_capture(job):
+    """No git needed: values captured from BASE (see BASE_GATES)."""
+    gate_job(job, mode="shadow")
+    _assert_base_capture(job)
+    for rep in _reports(job).values():
+        assert not {"compliance", "routing", "provenance",
+                    "hook_strength"} & set(rep)
+
+
+@pytest.mark.parametrize("state", ["missing", "junk", "stale_profile"])
+def test_unverified_matches_hard_coded_base_capture(job, state):
+    prof = make_profile()
+    if state == "junk":
+        compliance_path(job).write_text("{junk", encoding="utf-8")
+    elif state == "stale_profile":
+        _comply(job, make_profile(caption_blocklist=["other"]))
+    gate_job(job, mode="shadow", profile=prof)
+    _assert_base_capture(job)
+    for rep in _reports(job).values():
+        assert rep["compliance"] == {
+            "status": "unverified", "reason": R_UNVERIFIED,
+            "profile": "acme", "kind": "main",
+            "flags": [FLAG_CASINO_UNVERIFIED]}
+        assert rep["routing"]["kind"] == "main"
+        got = {d["account"]: (d["allowed"], d["reason"])
+               for d in rep["routing"]["accounts"]}
+        assert got == UNVERIFIED_ROUTING
 
 
 def test_no_profile_is_byte_identical_to_base(rendered, tmp_path,
@@ -505,19 +615,25 @@ def test_unknown_reason_text_is_not_copied():
     assert c.result == "fail" and c.reason == "" and c.value == 1
 
 
-@pytest.mark.parametrize("blur, blocked", [
-    ({"name": "logo_blur", "applied": False, "boxes": 0, "flagged": 2},
-     True),
-    ({"name": "logo_blur", "applied": True, "boxes": 2, "flagged": 2},
-     False),
-    (None, False),                                      # no entry
-    ({"name": "logo_blur", "applied": False, "boxes": 0, "flagged": 0},
-     False),
-    ({"name": "logo_blur", "applied": False, "flagged": True}, False),
-    ({"name": "logo_blur", "applied": "no", "flagged": 3}, False),
+BLUR_ACTION = {"type": "blur_boxes", "boxes": [
+    {"t0": 1.0, "t1": 2.0, "box": [0.1, 0.1, 0.2, 0.1]}]}
+
+
+def _blur_row(required, applied):
+    return {"name": "logo_blur", "required": required, "applied": applied,
+            "boxes": 1, "flagged": 1}
+
+
+@pytest.mark.parametrize("blur, action, blocked", [
+    (_blur_row(True, False), True, True),          # required, not applied
+    (_blur_row(True, "no"), True, True),           # junk applied: closed
+    (_blur_row(True, True), True, False),          # blurred
+    (_blur_row(False, False), True, False),        # not required
+    (None, True, True),                            # asked, no row at all
+    (None, False, False),                          # nothing asked
 ])
 def test_logo_blur_missing_blocks_every_account(job, monkeypatch, blur,
-                                                blocked):
+                                                action, blocked):
     from clipforge.quality.report import update_section
     _quiet_f59(monkeypatch)
     prof = make_profile()
@@ -526,6 +642,8 @@ def test_logo_blur_missing_blocks_every_account(job, monkeypatch, blur,
     def clean(e):
         for name in ("blocklist", "brand_present", "storytime_tail"):
             _set(e, name, "pass")
+        if action:
+            e["actions"] = e["actions"] + [BLUR_ACTION]
     _edit_compliance(job, clean)
     if blur is not None:
         for name, rep in _reports(job).items():
@@ -558,6 +676,102 @@ def test_blur_missing_reads_value_adds_defensively():
     assert G.blur_missing(None) is False and G.blur_missing(Rep) is False
     Rep.value_adds = [None, 3, "x", {"name": "logo_blur"}]
     assert G.blur_missing(Rep) is False
+    assert G.blur_missing(Rep, {"actions": [BLUR_ACTION]}) is False  # a row
+    Rep.value_adds = "junk"
+    assert G.blur_missing(Rep, {"actions": "junk"}) is False
+    assert G.blur_missing(Rep, {"actions": [BLUR_ACTION]}) is True
+
+
+# --------------------------------------------- round 1: re-runs, guards
+def _route_of(rep):
+    return {d["account"]: d for d in rep["routing"]["accounts"]}
+
+
+def test_rerun_refreshes_routing_after_compliance_rerun(job):
+    """Gate, then compliance re-runs with OCR off (casino_unverified): the
+    next gate run reuses the decision but refreshes routing."""
+    prof = make_profile()
+    _comply(job, prof)
+    gate_job(job, mode="shadow", profile=prof)
+    assert all(_route_of(r)["tt"]["allowed"] for r in _reports(job).values())
+    n = len(_rows(job))
+    gates = {k: r["gate"] for k, r in _reports(job).items()}
+    _comply(job, prof, ocr=NoOCR())
+    gate_job(job, mode="shadow", profile=prof)
+    assert len(_rows(job)) == n                       # decision reused
+    for k, rep in _reports(job).items():
+        assert rep["gate"] == gates[k]
+        assert _route_of(rep)["tt"]["allowed"] is False
+        assert _route_of(rep)["tt"]["reason"] == R_CASINO_UNVERIFIED
+
+
+def test_rerun_refreshes_routing_after_logo_blur_row(job):
+    from clipforge.quality.report import update_section
+    prof = make_profile()
+    _comply(job, prof)
+    gate_job(job, mode="shadow", profile=prof)
+    for rep in _reports(job).values():
+        update_section(job, rep["clip_id"], "value_adds",
+                       (rep.get("value_adds") or []) + [_blur_row(True,
+                                                                  False)])
+    gate_job(job, mode="shadow", profile=prof)
+    for rep in _reports(job).values():
+        assert not any(d["allowed"] for d in rep["routing"]["accounts"])
+        assert rep["routing"]["blocked"] == G.R_BLUR_MISSING
+
+
+def test_profile_added_after_a_profileless_gate(job):
+    gate_job(job, mode="shadow")
+    assert all("routing" not in r for r in _reports(job).values())
+    gate_job(job, mode="shadow", profile=make_profile())
+    for rep in _reports(job).values():
+        assert rep["routing"]["status"] == "unverified"
+        assert _route_of(rep)["tt"]["allowed"] is False
+
+
+@pytest.mark.parametrize("flag, reason", [
+    ("casino_footage", "casino_footage: never on tiktok"),
+    (FLAG_CASINO_UNVERIFIED, R_CASINO_UNVERIFIED)])
+def test_hand_edited_casino_routing_is_guarded(job, flag, reason):
+    prof = make_profile()
+    _comply(job, prof)
+
+    def edit(e):
+        e["flags"] = [flag]
+        for d in e["routing"]:
+            if d["account"] in ("ig", "tt", "yt"):
+                d.update(allowed=True, reason="ok")
+    _edit_compliance(job, edit)
+    gate_job(job, mode="shadow", profile=prof)
+    for rep in _reports(job).values():
+        acc = _route_of(rep)
+        assert rep["routing"]["status"] == "verified"
+        assert acc["tt"]["allowed"] is False and acc["tt"]["reason"] == reason
+        assert acc["tt"]["hashtags"] == [] and acc["tt"]["caption"] == ""
+        assert acc["ig"]["allowed"] and acc["yt"]["allowed"]
+
+
+def test_hook_strength_error_keeps_routing(job, monkeypatch):
+    def boom(*a):
+        raise RuntimeError("x")
+    monkeypatch.setattr(G._CampaignExtras, "hook_strength", boom)
+    monkeypatch.setattr(G._CampaignExtras, "provenance", boom)
+    gate_job(job, mode="shadow", profile=make_profile())
+    for rep in _reports(job).values():
+        assert rep["routing"]["accounts"] and rep["compliance"]
+        assert "gate" in rep
+
+
+def test_routing_written_before_gate_section(job, monkeypatch):
+    """compliance + routing are written before the gate decision: a gate
+    that fails on the decision still leaves them in the report."""
+    def boom(*a, **k):
+        raise RuntimeError("x")
+    monkeypatch.setattr(G, "decide", boom)
+    with pytest.raises(RuntimeError):
+        gate_job(job, mode="shadow", profile=make_profile())
+    reps = list(_reports(job).values())
+    assert any("routing" in r and "gate" not in r for r in reps)
 
 
 # ------------------------------------------------------------- sections
