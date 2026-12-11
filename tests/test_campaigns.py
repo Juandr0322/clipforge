@@ -5,7 +5,7 @@ record, disclosure on every clip, music rule, default recipe, and the CLI.
 import json
 import subprocess
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -409,7 +409,10 @@ def test_cli_init_list_check(tmp_path):
     assert _cli("campaigns", "check", ws=tmp_path).returncode == 1
     assert _cli("campaigns", "init", ws=tmp_path).returncode == 0
     assert load_campaigns(tmp_path)[0].id == "example-campaign"
-    _ws(tmp_path, GOOD, {**GOOD, "id": "old", "expires": "2020-01-01"})
+    # The CLI uses the real clock, so "open" must be relative to today.
+    open_until = (date.today() + timedelta(days=365)).isoformat()
+    _ws(tmp_path, {**GOOD, "expires": open_until},
+        {**GOOD, "id": "old", "expires": "2020-01-01"})
     p = _cli("campaigns", "list", ws=tmp_path)
     assert p.returncode == 0 and "ron-launch" in p.stdout
     assert "expired on 2020-01-01" in p.stdout
