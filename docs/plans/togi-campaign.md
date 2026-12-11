@@ -263,3 +263,4 @@ Notes:
 - F72: SOFT_CHECKS/DEFAULT_THRESHOLDS (quality/gate.py L47/L49), soft_fns in `gate_job` L281; report.py `SECTIONS` L20 + `ClipReport` fields; `PAGE_LABELS` L431.
 - F73: render/render.py `build_filtergraph` L98 or `stack_vf` (render/run.py L217), before crop/stack.
 - F74: `run_pipeline` L164, `PipelineConfig` L29, cli.py campaign flag ~L230, doctor.py L89–L114; e2e modelled on test_capture.py `test_cli_fetch_and_pipeline` L285.
+- O7 (2026-12-10): when the casino check can't run (OCR off or unavailable), the clip is blocked from TikTok only. Other accounts still get it, and Diego checks the logos by eye on the review page. casino_unverified does not make logo_blur required.
