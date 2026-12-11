@@ -1,0 +1,50 @@
+name: ci
+
+# Required check for every PR: the full offline test suite plus schema
+# validation of the stage contracts in schemas/. tests.yml keeps the
+# ffmpeg-version and Windows matrix on pushes.
+on:
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CLIPFORGE_ASR: mock
+      CLIPFORGE_HL: mock
+      CLIPFORGE_DETECTOR: haar
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Lint
+        run: python -m pyflakes clipforge tests scripts
+      - name: Tests (offline, mock engines)
+        run: python -m pytest tests/ -q
+
+  schemas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLIPFORGE_ASR: mock
+      CLIPFORGE_HL: mock
+      CLIPFORGE_DETECTOR: haar
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install dependencies
+        run: pip install -r requirements.txt jsonschema
+      - name: Validate schemas against fixtures and a mock-engine run
+        run: python scripts/validate_schemas.py

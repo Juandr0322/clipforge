@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "clipforge/candidates.schema.json",
+  "title": "candidates.json (highlights)",
+  "description": "Stage 3 output. Source of truth: clipforge/highlight/schema.py (CandidateSet). v1: base fields; v2: moment times, hook_type, stranger_check, rejected; v3: profile scores (clipforge/highlight/profile_score.py).",
+  "type": "object",
+  "required": ["schema_version", "engine", "source_duration_sec", "candidates"],
+  "properties": {
+    "schema_version": {"enum": [1, 2, 3]},
+    "engine": {"type": "string"},
+    "source_duration_sec": {"type": "number"},
+    "candidates": {"type": "array", "items": {"$ref": "#/$defs/candidate"}},
+    "rejected": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["start", "end", "reason"],
+        "properties": {
+          "start": {"type": "number"},
+          "end": {"type": "number"},
+          "hook": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "score": {"type": "integer", "minimum": 0, "maximum": 100},
+    "candidate": {
+      "type": "object",
+      "required": ["id", "start", "end", "score", "hook", "reason"],
+      "properties": {
+        "id": {"type": "integer"},
+        "start": {"type": "number"},
+        "end": {"type": "number"},
+        "score": {"$ref": "#/$defs/score"},
+        "hook": {"type": "string"},
+        "reason": {"type": "string"},
+        "type": {"enum": ["opinion", "story", "insight", "howto", "funny", "emotional", "other"]},
+        "trigger_t": {"type": ["number", "null"]},
+        "reaction_peak_t": {"type": ["number", "null"]},
+        "payoff_end_t": {"type": ["number", "null"]},
+        "context_setup": {"type": ["string", "null"]},
+        "hook_type": {"enum": ["bold_claim", "question", "story_open", "contrarian", "number", "reveal", "emotion", "reaction", "funny", "other", null]},
+        "stranger_check": {
+          "anyOf": [{"type": "null"}, {
+            "type": "object",
+            "required": ["pass"],
+            "properties": {"pass": {"type": "boolean"}, "reason": {"type": "string"}}
+          }]
+        },
+        "hook_strength": {"$ref": "#/$defs/score"},
+        "length_fit": {"$ref": "#/$defs/score"},
+        "base_score": {"$ref": "#/$defs/score"}
+      }
+    }
+  }
+}

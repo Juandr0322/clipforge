@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "clipforge/manifest.schema.json",
+  "title": "manifest.json",
+  "description": "Job state machine, one per job dir. Source of truth: clipforge/common/manifest.py (Manifest). The file carries no schema_version today; absent means 1.",
+  "type": "object",
+  "required": ["job_id", "created_at", "stage", "history"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "job_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+    "created_at": {"type": "string"},
+    "stage": {"$ref": "#/$defs/stage"},
+    "failed_stage": {"anyOf": [{"$ref": "#/$defs/stage"}, {"type": "null"}]},
+    "error": {"type": ["string", "null"]},
+    "source": {
+      "anyOf": [{"type": "null"}, {
+        "type": "object",
+        "required": ["original_filename", "duration_sec", "width", "height", "fps", "video_codec", "size_bytes", "sha256"],
+        "properties": {
+          "original_filename": {"type": "string"},
+          "duration_sec": {"type": "number"},
+          "width": {"type": "integer"},
+          "height": {"type": "integer"},
+          "fps": {"type": "number"},
+          "video_codec": {"type": "string"},
+          "audio_codec": {"type": ["string", "null"]},
+          "audio_sample_rate": {"type": ["integer", "null"]},
+          "audio_channels": {"type": ["integer", "null"]},
+          "size_bytes": {"type": "integer"},
+          "sha256": {"type": "string"}
+        }
+      }]
+    },
+    "ingest": {
+      "anyOf": [{"type": "null"}, {
+        "type": "object",
+        "required": ["normalized_video", "audio_wav", "proxy_video", "normalized_fps", "normalized_width", "normalized_height"],
+        "properties": {
+          "normalized_video": {"type": "string"},
+          "audio_wav": {"type": "string"},
+          "proxy_video": {"type": "string"},
+          "normalized_fps": {"type": "number"},
+          "normalized_width": {"type": "integer"},
+          "normalized_height": {"type": "integer"}
+        }
+      }]
+    },
+    "transcript_path": {"type": ["string", "null"]},
+    "candidates_path": {"type": ["string", "null"]},
+    "refined_path": {"type": ["string", "null"]},
+    "crop_paths_dir": {"type": ["string", "null"]},
+    "renders_dir": {"type": ["string", "null"]},
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["stage", "started_at", "finished_at", "ok", "duration_sec"],
+        "properties": {
+          "stage": {"$ref": "#/$defs/stage"},
+          "started_at": {"type": "string"},
+          "finished_at": {"type": "string"},
+          "ok": {"type": "boolean"},
+          "error": {"type": ["string", "null"]},
+          "duration_sec": {"type": "number"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "stage": {
+      "enum": ["created", "ingested", "transcribed", "candidates_ready", "refined", "reframed", "rendered", "reviewed", "failed"]
+    }
+  }
+}

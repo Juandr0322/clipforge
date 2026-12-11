@@ -1,32 +1,76 @@
 # ClipForge architecture
 
-ClipForge turns a long video into captioned 9:16 clips. Seven modules under `clipforge/` each own one stage. Stages never import each other's results: they talk only through files in the job directory (`<workspace>/<job_id>/`), and `manifest.json` (`clipforge/common/manifest.py`, class `Manifest`) is the state machine. `Manifest.stage` is the last successfully completed `Stage`; a failure sets `failed_stage` and `error` but keeps `stage`, so a job resumes where it stopped. Each stage 1-6 entry point in the table below is idempotent (a finished stage returns early unless `force=True`) and checks its own outputs before recording success.
+ClipForge turns long streams into captioned 9:16 clips. Each stage is a module under `clipforge/`. Stages never import each other's results; they talk only through files in the job dir (`<workspace>/<job_id>/`). `manifest.json` (`clipforge/common/manifest.py`, `Manifest`) is the state machine:
+- `stage` is the last stage that completed successfully.
+- A failure sets `failed_stage` and `error` but keeps `stage`, so the job resumes where it stopped.
+- Every stage is idempotent: a finished stage returns early unless `force=True`.
+- Every stage checks its own outputs before recording success.
 
-`clipforge/pipeline.py` (`run_pipeline`) calls the stages in order and skips any that are done. `PipelineConfig` reads `CLIPFORGE_ASR` (default `whisper:small`), `CLIPFORGE_HL` (default `anthropic`), `CLIPFORGE_DETECTOR` (default `mediapipe`) and `CLIPFORGE_EXAMPLES`. `PipelineConfig.resolve` falls back to `mock` highlights when `ANTHROPIC_API_KEY` is unset, and to `haar` when `mediapipe` is not installed. Tests and the offline dev server use `CLIPFORGE_ASR=mock CLIPFORGE_HL=mock CLIPFORGE_DETECTOR=haar`.
+`clipforge/pipeline.py` (`run_pipeline`) runs the stages after ingest in order and skips the ones that are done. The CLI (`clipforge/cli.py`) and the server (`clipforge/server/app.py`) both call it.
+
+## Feeding jobs (before stage 1)
+- `capture/`: records several live Twitch/Kick channels at once (streamlink), with a VOD fallback through yt-dlp. It cuts the recording into 5-minute segment jobs with 20 s overlap, named `<channel>-<YYYYMMDD-HHMM>-sNNN`. Only channels on the allowlist in the workspace's `campaigns.json` can be recorded.
+- `intake/`: Dropbox and YouTube intake. Duplicates are caught through `workspace/intake_index.json`.
 
 ## Stages
+| # | Module | Reads | Writes (job dir) | Manifest `stage` |
+|---|--------|-------|------------------|------------------|
+| 1 | `ingest/` | source video | `source.<ext>`, `normalized.mp4`, `audio.wav` (16 kHz mono), `proxy.mp4` (480p), `manifest.json` | `ingested` |
+| 2 | `transcribe/` | `audio.wav` | `transcript.json` | `transcribed` |
+| 3 | `highlight/` | `transcript.json`, few-shot examples, campaign hints | `candidates.json`, `highlight_usage.json` | `candidates_ready` |
+| 4 | `refine/` | `transcript.json`, `candidates.json`, `audio.wav` | `refined.json` | `refined` |
+| 5 | `reframe/` | `refined.json`, `proxy.mp4` | `crops/clip_NNN.json` | `reframed` |
+| 6 | `render/` | transcript, refined, `crops/`, `normalized.mp4`; optional `compliance.json`, `renders/clip_NNN.edit.json` | `renders/clip_NNN.mp4`, `.ass`, `.report.json` | `rendered` |
+| 7 | `quality/` | renders, reports, `compliance.json` | `renders/clip_NNN.report.json` sections, workspace `gate_log.csv` | none |
+| 8 | `review/`, `server/` | manifest, transcript, refined, candidates | `reviews.json`, few-shot examples | none (`reviewed` is never set) |
 
-| # | Module | Entry point | Reads | Writes (job dir) | Manifest stage set | Engines |
-|---|--------|-------------|-------|------------------|--------------------|---------|
-| 1 | `clipforge/ingest/` | `ingest` | the uploaded video | `source.<ext>`, `normalized.mp4`, `audio.wav`, `proxy.mp4`, `manifest.json` | `Stage.INGESTED` | none (ffmpeg/ffprobe) |
-| 2 | `clipforge/transcribe/` | `transcribe_job` | `audio.wav` | `transcript.json` | `Stage.TRANSCRIBED` | `whisper[:size]` (`FasterWhisperTranscriber`), `mock` (`MockTranscriber`) via `get_transcriber` |
-| 3 | `clipforge/highlight/` | `highlight_job` | `transcript.json`, optional few-shot `*.txt` in `CLIPFORGE_EXAMPLES` | `candidates.json` | `Stage.CANDIDATES_READY` | `anthropic[:model]` (`AnthropicHighlighter`, needs `ANTHROPIC_API_KEY`), `mock` (`MockHighlighter`) via `get_highlighter` |
-| 4 | `clipforge/refine/` | `refine_job` | `transcript.json`, `candidates.json`, `audio.wav` (energy profile) | `refined.json` | `Stage.REFINED` | none (rule-based; `use_energy=False` skips the audio profile) |
-| 5 | `clipforge/reframe/` | `reframe_job` | `refined.json`, `proxy.mp4` | `crops/clip_<id>.json` | `Stage.REFRAMED` | `haar` (`HaarDetector`), `mediapipe` (`MediaPipeDetector`) via `get_detector`; `MockDetector` is built directly in tests and is not selectable by name |
-| 6 | `clipforge/render/` | `render_job` | `transcript.json`, `refined.json`, `crops/`, `normalized.mp4`, optional audio library (`clipforge/audio/`, F48) | `renders/clip_<id>.mp4`, `renders/clip_<id>.ass` (captions on), `renders/clip_<id>_qa.png`, `renders/clip_<id>.report.json` sections `value_adds` and `audio_layer` | `Stage.RENDERED` | none (ffmpeg with libass; numpy builds the audio layer) |
-| 7 | `clipforge/review/` | `save_reviews`, `export_examples` | `store.py` reads `manifest.json`, `transcript.json`, `refined.json`, `reviews.json` | `reviews.json`; `export_examples` writes `<job_id>_clip<NNN>.txt` to an examples dir | none (see below) | none |
+Render uses `layout/` (stacked layouts), `styles/` and `recipes/` (style presets per category), `audio/` (sound effects and a music bed mixed over the original audio) and `edit/` (hand edits).
 
-Notes on stage 7: only `clipforge/server/app.py` reads `candidates.json` (to show candidate details next to each clip). `export_examples` is not idempotent in the stage sense: it rewrites its files on every call. `Stage.REVIEWED` exists in `Stage` and `STAGE_ORDER` but no code sets it today. Review decisions live only in `reviews.json`, and `export_examples` turns approved clips into the few-shot files that stage 3 loads, closing the feedback loop.
+## Data contracts (`schemas/`)
+Each contract file is formalized as a JSON Schema (draft 2020-12). The Pydantic model named in each schema's `description` is the source of truth. Ordering and range invariants are enforced in code.
 
-## Audio layer (F48)
+| File | Schema | `schema_version` | Writer | Readers |
+|------|--------|------------------|--------|---------|
+| `manifest.json` | `manifest.schema.json` | not written; absent means 1 | every stage | every stage, server |
+| `transcript.json` | `transcript.schema.json` | 1 | transcribe | highlight, refine, render, review |
+| `candidates.json` | `candidates.schema.json` | 1 (legacy), 2, 3 | highlight | refine, render, server |
+| `refined.json` | `refined.schema.json` | 1 | refine | reframe, render, review |
 
-`clipforge/audio/` builds one extra audio track per clip in the render stage: sound effects on the beats highlight already found (reaction peak, punch-in, context overlay, end card) and a quiet music bed ducked under speech. It is mixed on top of the original audio (`render_clip(audio_layer=...)`, ffmpeg `amix normalize=0`, then the usual -14 LUFS `loudnorm`), never instead of it, and every level is relative to the clip's own measured level. Files come from Diego's library folder (`library.json`, default `~/clipforge-audio`, see `docs/AUDIO_SOURCES.md`); with no library, generated starter effects are used. If the layer can't be built or mixed, the clip renders without it and the report says why.
+Rules for these formats:
+- All times are float seconds.
+- Fields added in a newer schema version are optional, so older files still load.
+- Candidates v2 adds moment times, `hook_type`, `stranger_check` (`{"pass", "reason"}`) and `rejected`.
+- Candidates v3 adds `hook_strength`, `length_fit` and `base_score`. They are written only when a campaign profile provides highlight hints.
+- `scripts/validate_schemas.py` checks every schema, the fixtures, and a fresh mock-engine run. CI runs it on every PR.
 
-## Review website
+Other job files are internal to a single lane and have no schema yet: `crops/*.json`, `*.report.json` (a Pydantic `ClipReport` with `extra="forbid"`), `compliance.json`, `reviews.json` and `recipe.json`.
 
-`clipforge/server/app.py` (`create_app`) is the FastAPI API and serves `clipforge/server/static/index.html` (vanilla JS, no build step). It runs `run_pipeline` for uploaded jobs and reads and writes `reviews.json` through `clipforge/review/store.py`. The CLI (`clipforge/cli.py`, subcommands `ingest`, `transcribe`, `highlight`, `refine`, `reframe`, `render`, `pipeline`, `status`, `serve`, `audio check|add`) calls `load_env` from `clipforge/settings.py` once at start-up. That loads a repo-root `.env` without overriding real environment variables. Library imports never read `.env`, so tests cannot pick up a real API key.
+## Quality-gate cascade (`quality/gate.py`)
+The gate is fail-fast and runs the cheapest checks first:
+- **Hard checks** remove a clip on any single failure: `media_readable`, `duration_limits`, `campaign_rules`, `duplicate`.
+- **Soft checks** each add one strike: `speech_first_3s`, `words_per_sec`, `stranger_check`, `loudness_peak`, `hook_score`, plus `blocklist_hit`, `brand_present` and `storytime_tail` from `compliance.json`. Evaluation stops when a clip reaches `max_strikes` (default 2), so one weak signal never removes a clip.
+- A check whose input is missing is skipped. It is never a strike.
 
-## Rules
+`CLIPFORGE_GATE` sets the mode:
+- `off`: the gate does not run.
+- `shadow` (default): the gate decides and logs, and changes nothing else.
+- `enforce`: a removed clip loses its video but keeps its report.
 
-- Engines sit behind small abstract classes (`Transcriber`, `Highlighter`, `FaceDetector`) so mocks drop in with no other change. Tests must not call the Claude API or download models.
-- Lint is `python -m pyflakes clipforge tests`; CI runs it before the tests (`.github/workflows/tests.yml`).
+## Campaigns
+- `campaigns/` holds the allowlist (`campaigns.json`), YAML campaign profiles (repo `campaigns/<name>.yaml`) and per-account routing.
+- `compliance/` writes `compliance.json`: OCR, a content classifier, blocklists and brand checks. The gate and routing read it.
+- `platforms/profiles/*.json` holds the export limits for each platform.
+
+## Mock and real backends
+Every engine sits behind a small abstract class, so a mock drops in with no other change. Tests and CI always use the mocks.
+
+| Env var | Real | Mock | Selected in |
+|---------|------|------|-------------|
+| `CLIPFORGE_ASR` | `whisper[:size]` (default `whisper:small`) | `mock` | `transcribe/backends.py` `get_transcriber` |
+| `CLIPFORGE_HL` | `anthropic[:model]` (default) | `mock` (also the fallback when `ANTHROPIC_API_KEY` is unset) | `highlight/backends.py` `get_highlighter` |
+| `CLIPFORGE_DETECTOR` | `mediapipe` (default) | `haar` (also the fallback when mediapipe is missing); `MockDetector` is used only in tests | `reframe/detect.py` `get_detector` |
+| `CLIPFORGE_FETCHER` | `real` | `mock` | `capture/__init__.py` `get_fetcher` |
+| `CLIPFORGE_INTAKE` | `real` | `mock` | `intake/adapters.py` `get_adapter` |
+| `CLIPFORGE_OCR` / `CLIPFORGE_CLASSIFIER` | `tesseract` / `heuristic`, `anthropic[:model]` | `mock`, reading fixtures from `*_MOCK` | `compliance/engines.py` |
+
+`PipelineConfig.resolve` (`pipeline.py`) applies these fallbacks. The CLI loads a repo-root `.env` once at start-up and never overrides real environment variables. Library imports never read `.env`.
