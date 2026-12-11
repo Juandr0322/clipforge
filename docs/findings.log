@@ -95,3 +95,5 @@
 2026-12-10 | F73 | reviewer | minor | _num OverflowError on huge ints (pre-existing); boxblur ran outside its window and was weak on small boxes; wrong fallback wording
 2026-12-10 | F72 | reviewer | critical | gate re-run skipped already-gated clips so routing never refreshed (later casino_unverified / blur failure left tiktok allowed)
 2026-12-10 | F72 | reviewer | major | hand-edited compliance routing trusted over its own casino flags; one try block could lose routing; byte-identical test skipped in CI (shallow clone)
+2026-12-10 | F73 | reviewer | minor | (round 2) edit re-render wrote the blur row after the video swap; now a fail-closed row is written first
+2026-12-10 | F72 | reviewer | minor | (round 2) unreadable profile or failed routing step left old routing allowing accounts; now overwritten all-blocked
