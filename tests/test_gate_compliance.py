@@ -831,6 +831,51 @@ def test_recording_provenance(job):
         assert "hook_strength" not in rep     # candidate has no score
 
 
+# ------------------------------------- follow-up: routing never stays stale
+def _all_blocked(rep, reason):
+    r = rep["routing"]
+    assert r["status"] == "blocked" and r["blocked"] == reason
+    assert [d["account"] for d in r["accounts"]] == [
+        "ig", "tt", "yt", "story", "meme"]
+    assert all(d["allowed"] is False and d["reason"] == reason
+               and d["hashtags"] == [] and d["caption"] == ""
+               for d in r["accounts"])
+
+
+@pytest.mark.parametrize("junk", ["{junk", json.dumps({"profile": {"x": 1}})])
+def test_unreadable_profile_after_gate_blocks_routing(job, junk):
+    (job / "campaign.json").write_text(json.dumps(
+        {"id": "c", "profile": make_profile().to_json()}), encoding="utf-8")
+    gate_job(job, mode="shadow")
+    assert all(_route_of(r)["ig"]["allowed"] for r in _reports(job).values())
+    (job / "campaign.json").write_text(junk, encoding="utf-8")
+    gate_job(job, mode="shadow")
+    for rep in _reports(job).values():
+        _all_blocked(rep, G.R_PROFILE_UNREADABLE)
+
+
+def test_unreadable_snapshot_without_old_routing_blocks(job):
+    (job / "campaign.json").write_text(json.dumps({"profile": {"x": 1}}),
+                                       encoding="utf-8")
+    gate_job(job, mode="shadow")
+    for rep in _reports(job).values():
+        assert rep["routing"] == {"status": "blocked", "accounts": [],
+                                  "blocked": G.R_PROFILE_UNREADABLE}
+
+
+def test_routing_step_raising_blocks_routing(job, monkeypatch):
+    prof = make_profile()
+    gate_job(job, mode="shadow", profile=prof)
+    assert all(_route_of(r)["ig"]["allowed"] for r in _reports(job).values())
+
+    def boom(*a):
+        raise RuntimeError("x")
+    monkeypatch.setattr(G._CampaignExtras, "compliance_routing", boom)
+    gate_job(job, mode="shadow", profile=prof)
+    for rep in _reports(job).values():
+        _all_blocked(rep, G.R_ROUTING_FAILED)
+
+
 def test_no_profile_writes_no_new_sections(job):
     gate_job(job, mode="shadow")
     for rep in _reports(job).values():

@@ -320,6 +320,36 @@ def blur_missing(report, entry=None) -> bool:
     return not rows and _has_blur_action(entry)
 
 
+R_PROFILE_UNREADABLE = "campaign profile unreadable"
+R_ROUTING_FAILED = "routing could not be computed"
+_ACCOUNT_KEYS = ("account", "platform", "handle", "kind", "rpm")
+
+
+def blocked_routing(accounts, reason: str) -> dict:
+    """A routing section with every account blocked (fail closed).
+    accounts: dicts (old routing rows) or profile Account objects."""
+    rows = []
+    for a in accounts if isinstance(accounts, list) else []:
+        if isinstance(a, dict):
+            base = {k: a[k] for k in _ACCOUNT_KEYS if k in a}
+        else:
+            base = {"account": a.id, "platform": a.platform,
+                    "handle": a.handle, "kind": a.kind, "rpm": a.rpm}
+        rows.append({**base, "allowed": False, "reason": reason,
+                     "caption": "", "hashtags": []})
+    return {"status": "blocked", "blocked": reason, "accounts": rows}
+
+
+def _had_profile(job_dir: Path) -> bool:
+    """campaign.json carries a profile snapshot (readable or not)."""
+    try:
+        data = json.loads((Path(job_dir) / "campaign.json").read_text(
+            encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and data.get("profile") is not None
+
+
 def _casino_guard(profile, flags: list, accounts: list) -> list:
     """Whatever compliance.json says, a clip flagged casino_footage or
     casino_unverified never goes to an account on a casino-blocked platform
@@ -520,6 +550,14 @@ class _CampaignExtras:
             except Exception:  # noqa: BLE001 - report extras never fail it
                 print(f"[gate] could not write the {label} section of "
                       f"clip {clip.id}")
+                if label == "compliance and routing":
+                    # never leave an old routing in place: block it all
+                    try:
+                        put("routing", blocked_routing(
+                            list(self.profile.accounts), R_ROUTING_FAILED))
+                    except Exception:  # noqa: BLE001
+                        print(f"[gate] could not block the routing of "
+                              f"clip {clip.id}")
 
     def provenance(self) -> dict | None:
         """Where the job's source came from: intake (F67 provenance.json)
@@ -666,6 +704,10 @@ def gate_job(job_dir: Path, recipe=None, campaign=None,
     th = settings.thresholds
     extras = (_CampaignExtras(job_dir, profile, transcript, m)
               if profile is not None else None)
+    # a profile job whose profile can no longer be read: its old routing
+    # must not stay in place (checked per clip below; a job that never had
+    # a profile is untouched)
+    snapshot_lost = extras is None and _had_profile(job_dir)
     for clip in order:
         report = load_report(job_dir, clip.id)
         cand = cands.get(clip.candidate_id)
@@ -673,7 +715,19 @@ def gate_job(job_dir: Path, recipe=None, campaign=None,
             # every run, before the gate section: compliance.json, the
             # profile or value_adds may have changed since the last gate
             extras.write_sections(clip, cand, report)
-        prev = report.gate if isinstance(getattr(report, "gate", None),
+        else:
+            old = getattr(report, "routing", None)
+            if snapshot_lost or old is not None:
+                accounts = (old.get("accounts") if isinstance(old, dict)
+                            else None)
+                blocked = blocked_routing(accounts, R_PROFILE_UNREADABLE)
+                if old != blocked:
+                    try:
+                        update_section(job_dir, clip.id, "routing", blocked)
+                    except Exception:  # noqa: BLE001 - never fails the gate
+                        print(f"[gate] could not block the routing of "
+                              f"clip {clip.id}")
+        prev =report.gate if isinstance(getattr(report, "gate", None),
                                          dict) else None
         if prev and prev.get("mode") == mode and not force:
             out[clip.id] = prev.get("decision")
