@@ -7,7 +7,7 @@ network, streamlink or yt-dlp.
 import json
 import subprocess
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -284,7 +284,9 @@ def test_cli_argument_errors(tmp_path, args, word):
 
 def test_cli_fetch_and_pipeline(tmp_path):
     """Mock fetch, then the worker runs the mock pipeline on the job."""
-    _campaign(tmp_path)
+    # The CLI uses the real clock, so the campaign must be open today.
+    _campaign(tmp_path,
+              expires=(date.today() + timedelta(days=365)).isoformat())
     p = _cli("fetch", "https://www.twitch.tv/videos/1", "--campaign",
              "ron-launch", ws=tmp_path,
              env={"CLIPFORGE_ASR": "mock", "CLIPFORGE_HL": "mock",

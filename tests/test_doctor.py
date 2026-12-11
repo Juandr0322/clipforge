@@ -26,7 +26,12 @@ def test_find_tool_looks_next_to_python(tmp_path, monkeypatch):
     tool.chmod(0o755)
     monkeypatch.setenv("PATH", "")
     monkeypatch.setattr(sys, "executable", str(bindir / "python"))
-    assert find_tool("faketool") == str(tool)
+    found = find_tool("faketool")
+    # Windows paths are case-insensitive and shutil.which may return ".EXE".
+    if sys.platform == "win32":
+        assert found is not None and found.lower() == str(tool).lower()
+    else:
+        assert found == str(tool)
     assert find_tool("nothere") is None
 
 
