@@ -280,6 +280,7 @@ def render_edit(job_dir: Path, edit: Edit, layout=None,
     work.mkdir()
     used_face = False
     blur_rows: list = []
+    pending, before = False, None
     try:
         pieces = []
         for i, (a, b) in enumerate(edit.ranges):
@@ -334,12 +335,18 @@ def render_edit(job_dir: Path, edit: Edit, layout=None,
         backup = auto_path(job_dir, clip.id)
         if video.exists() and not backup.exists():
             shutil.copy2(video, backup)
+        # fail closed before the swap: if the final row below cannot be
+        # written, the report says "edit in progress", never applied:true
+        pending, before = _record_edit_blur(job_dir, clip.id, blur_rows,
+                                            pending=True)
         save_edit(job_dir, edit)
         replace_with_retry(joined, video)
     except (RenderError, OSError, subprocess.SubprocessError,
             ValueError) as exc:
         print(f"[edit] clip {clip.id} render failed: "
               f"{type(exc).__name__}")
+        if pending:
+            _put_back_blur(job_dir, clip.id, before)
         raise EditError(RENDER_FAILED) from exc
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -354,9 +361,12 @@ def render_edit(job_dir: Path, edit: Edit, layout=None,
                "reason": "hand edit; extras are not re-applied yet"}
     try:
         update_section(job_dir, clip.id, "edit", section)
-        _record_edit_blur(job_dir, clip.id, blur_rows)
     except (OSError, ValueError):
         print(f"[edit] clip {clip.id}: report not updated")
+    try:
+        _record_edit_blur(job_dir, clip.id, blur_rows)
+    except (OSError, ValueError):
+        print(f"[edit] clip {clip.id}: logo_blur row left as in progress")
     try:
         make_contact_sheet(video_path(job_dir, clip.id),
                            renders / f"clip_{clip.id:03d}_qa.png")
@@ -403,23 +413,52 @@ def _blur_of(entries: list) -> dict | None:
                  and e.get("name") == "logo_blur"), None)
 
 
-def _record_edit_blur(job_dir: Path, clip_id: int, rows: list) -> None:
-    """Replace the clip's logo_blur value_adds row with the edit's."""
+EDIT_IN_PROGRESS = "edit in progress"
+
+
+def _record_edit_blur(job_dir: Path, clip_id: int, rows: list,
+                      pending: bool = False) -> tuple[bool, dict | None]:
+    """Replace the clip's logo_blur value_adds row with the edit's.
+    `pending`: write the fail-closed row (required, not applied, "edit in
+    progress") that stands until the final row replaces it, so a failed
+    final write never leaves applied:true next to the edited video.
+    Returns (written, the row that was there before)."""
     from clipforge.quality.report import update_section
     from clipforge.review.store import job_lock
     with job_lock(job_dir):
         entries = _value_adds(job_dir, clip_id)
         old = _blur_of(entries)
+        if pending:
+            needed = old is not None or any(r is not None for r in rows)
+            rows = [{"required": True, "applied": False,
+                     "reason": EDIT_IN_PROGRESS}] if needed else []
         row = edit_blur_row(rows, old)
         if row is None:
             if old is None:
-                return
+                return False, None
             # the cut had a row but its compliance.json is gone now
             row = edit_blur_row([{"required": True, "applied": False,
                                   "reason": "compliance missing"}], old)
         entries = [e for e in entries if e is not old]
         entries.append(row)
         update_section(job_dir, clip_id, "value_adds", entries)
+        return True, old
+
+
+def _put_back_blur(job_dir: Path, clip_id: int, row: dict | None) -> None:
+    """Best effort: the edit failed before the swap, so the row from
+    before the edit comes back (the previous video is still in place)."""
+    from clipforge.quality.report import update_section
+    from clipforge.review.store import job_lock
+    try:
+        with job_lock(job_dir):
+            entries = [e for e in _value_adds(job_dir, clip_id)
+                       if _blur_of([e]) is None]
+            if row is not None:
+                entries.append(row)
+            update_section(job_dir, clip_id, "value_adds", entries)
+    except (OSError, ValueError):
+        print(f"[edit] clip {clip_id}: logo_blur row left as in progress")
 
 
 def _restore_auto_blur(job_dir: Path, clip_id: int) -> None:

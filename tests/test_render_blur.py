@@ -796,3 +796,50 @@ def test_edit_without_compliance_or_profile_writes_no_row(job, edit_env,
     he.render_edit(job, e)
     assert _row(job, c.id) is None
     assert all(kw.get("blur_vf") is None for _, _, kw in edit_env.calls)
+
+
+def test_edit_final_row_write_failure_stays_fail_closed(job, edit_env,
+                                                        fake_render,
+                                                        monkeypatch):
+    import clipforge.edit as he
+    _write_compliance(job, _compliance(job, lambda c: [
+        _box(0.1, 0.1, 0.2, 0.2, c.start, c.end)]))
+    _render(job)
+    c, e = _edit_ranges(job, lambda c: [(c.start, c.end)])
+    auto = _row(job, c.id)
+    assert auto["applied"] is True
+    real = he._record_edit_blur
+
+    def final_fails(job_dir, clip_id, rows, pending=False):
+        if not pending:
+            raise OSError("disk full")
+        return real(job_dir, clip_id, rows, pending=True)
+
+    monkeypatch.setattr(he, "_record_edit_blur", final_fails)
+    he.render_edit(job, e)
+    assert (job / "renders" / f"clip_{c.id:03d}.mp4").read_bytes() == b"x"
+    row = _row(job, c.id)
+    assert (row["required"], row["applied"], row["reason"]) == (
+        True, False, "edit in progress")
+    assert row["auto"] == auto
+    he.reset_edit(job, c.id)
+    assert _row(job, c.id) == auto
+
+
+def test_edit_swap_failure_puts_the_old_row_back(job, edit_env, fake_render,
+                                                 monkeypatch):
+    import clipforge.edit as he
+    import clipforge.review.store as store
+    _write_compliance(job, _compliance(job, lambda c: [
+        _box(0.1, 0.1, 0.2, 0.2, c.start, c.end)]))
+    _render(job)
+    c, e = _edit_ranges(job, lambda c: [(c.start, c.end)])
+    auto = _row(job, c.id)
+
+    def no_swap(tmp, dest):
+        raise OSError("locked")
+
+    monkeypatch.setattr(store, "replace_with_retry", no_swap)
+    with pytest.raises(he.EditError):
+        he.render_edit(job, e)
+    assert _row(job, c.id) == auto
