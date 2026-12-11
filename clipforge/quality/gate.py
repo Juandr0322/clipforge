@@ -19,7 +19,35 @@ signal never removes a clip (Diego, 2026-11-16).
     loudness_peak     a loud moment: peak minus median loudness, in dB
     hook_score        F11 hook score of the rendered first 3 s
 
+  soft, from compliance.json (F72), only for a job with a campaign profile
+  and a compliance.json that matches it (F71); cheapest, so run first:
+    blocklist_hit     a blocklisted word in the captions or overlays
+    brand_present     brand spoken, on screen, or a brand overlay drawn
+                      (value_adds brand_overlay applied); else a strike,
+                      never a hard fail (Diego's O3)
+    storytime_tail    an AI storytime clip ends on real source footage
+  casino_footage and text_meme are routing flags, never strikes.
+
 A check whose input is missing is "skipped": never a strike, never a crash.
+
+Campaign profile (F72): the profile's gate settings merge over the
+recipe's. The gate then also writes the report sections compliance,
+routing (every profile account: allowed or blocked with reason, caption,
+hashtags, rpm, exactly as compliance.json routed it with F66's route()),
+provenance (where the source came from) and hook_strength (F68). A
+missing, junk or stale compliance.json is "compliance unverified": the
+three checks are left out (so the gate section and log rows are exactly
+as without a profile), and routing keeps every casino-blocked platform
+(tiktok) closed when the profile has casino terms (kind: ai_storytime when
+storytime.json lists the clip, else main). A clip flagged casino_footage
+or casino_unverified is never routed to a casino-blocked platform, even
+if a hand-edited compliance.json says so. When value_adds has a logo_blur
+row that is required but not applied, or compliance asked for blur_boxes
+and value_adds has no logo_blur row (F73), every account is blocked with
+"logo blur missing" (routing only, never a strike, so shadow mode drops
+nothing). These sections are recomputed on every gate run, also when the
+clip's gate decision is reused. A job without a profile
+gates exactly as before F72 and gets none of these sections.
 Modes (CLIPFORGE_GATE): off, shadow (default: decide and log, change
 nothing else) and enforce (a removed clip loses its video, keeps its report
 and candidate). Every check result is one row in the workspace's
@@ -46,6 +74,11 @@ HARD_CHECKS = ("media_readable", "duration_limits", "campaign_rules",
                "duplicate")
 SOFT_CHECKS = ("speech_first_3s", "words_per_sec", "stranger_check",
                "loudness_peak", "hook_score")
+# F72: from compliance.json; name in the gate -> name in compliance.json
+COMPLIANCE_CHECKS = {"blocklist_hit": "blocklist",
+                     "brand_present": "brand_present",
+                     "storytime_tail": "storytime_tail"}
+SOFT_CHECKS += tuple(COMPLIANCE_CHECKS)
 DEFAULT_THRESHOLDS = {"speech_first_3s": 1, "words_per_sec": 1.2,
                       "loudness_peak": 6.0, "hook_score": 50}
 DEFAULT_MAX_STRIKES = 2
@@ -66,13 +99,28 @@ class GateSettings:
     thresholds: dict = field(default_factory=lambda: dict(DEFAULT_THRESHOLDS))
 
     @classmethod
-    def from_recipe(cls, recipe) -> "GateSettings":
+    def from_recipe(cls, recipe, profile=None) -> "GateSettings":
+        """The recipe's gate section with the campaign profile's (F72)
+        merged over it: the profile's max_strikes and thresholds win, its
+        required/ignored lists add to the recipe's, and a check the profile
+        names in one list leaves the recipe's other list."""
         g = getattr(recipe, "gate", None) or {}
-        return cls(max_strikes=g.get("max_strikes", DEFAULT_MAX_STRIKES),
-                   required=tuple(g.get("required", ())),
-                   ignored=tuple(g.get("ignored", ())),
+        p = getattr(profile, "gate", None) or {}
+        if not isinstance(p, dict):
+            p = {}
+        p_req = tuple(p.get("required", ()))
+        p_ign = tuple(p.get("ignored", ()))
+        required = [x for x in g.get("required", ()) if x not in p_ign]
+        ignored = [x for x in g.get("ignored", ()) if x not in p_req]
+        required += [x for x in p_req if x not in required]
+        ignored += [x for x in p_ign if x not in ignored]
+        return cls(max_strikes=p.get("max_strikes", g.get(
+                       "max_strikes", DEFAULT_MAX_STRIKES)),
+                   required=tuple(required),
+                   ignored=tuple(ignored),
                    thresholds={**DEFAULT_THRESHOLDS,
-                               **g.get("thresholds", {})})
+                               **g.get("thresholds", {}),
+                               **p.get("thresholds", {})})
 
 
 @dataclass
@@ -222,6 +270,339 @@ def check_hook(report, threshold) -> Check:
                  threshold, "" if ok else "weak first 3 s")
 
 
+# ---------------------------------------------------- compliance (F72)
+R_UNVERIFIED = ("Compliance was not checked for this clip, so it is "
+                "unverified.")
+R_OVERLAY_DRAWN = "The brand overlay was drawn on the clip."
+R_BRAND_NOT_DRAWN = "The brand is missing and no brand overlay was drawn."
+
+
+def _known_reasons() -> frozenset:
+    """The fixed sentences compliance.json may carry; any other reason text
+    in the file is not copied."""
+    from clipforge.compliance import checks as C
+    from clipforge.compliance import engines as E
+    names = ("OCR_OFF", "OCR_NOT_INSTALLED", "OCR_FAILED", "SAMPLE_FAILED")
+    return frozenset(v for mod in (C, E) for k, v in vars(mod).items()
+                     if isinstance(v, str)
+                     and (k.startswith("R_") or k in names))
+
+
+def overlay_drawn(report) -> bool:
+    """value_adds says render drew the brand overlay."""
+    adds = getattr(report, "value_adds", None)
+    return any(isinstance(e, dict) and e.get("name") == "brand_overlay"
+               and e.get("applied") is True
+               for e in (adds if isinstance(adds, list) else []))
+
+
+R_BLUR_MISSING = "logo blur missing"
+
+
+def _has_blur_action(entry) -> bool:
+    acts = entry.get("actions") if isinstance(entry, dict) else None
+    return any(isinstance(a, dict) and a.get("type") == "blur_boxes"
+               for a in (acts if isinstance(acts, list) else []))
+
+
+def blur_missing(report, entry=None) -> bool:
+    """The clip must go to no account (fail closed; routing only, never a
+    strike): a logo_blur row in value_adds (F73) is required but not
+    applied, or the clip's compliance entry asks for blur_boxes and
+    value_adds has no logo_blur row at all. A row with required false
+    routes normally. Junk value_adds are read as no rows."""
+    adds = getattr(report, "value_adds", None)
+    rows = [e for e in (adds if isinstance(adds, list) else [])
+            if isinstance(e, dict) and e.get("name") == "logo_blur"]
+    if any(r.get("required") is True and r.get("applied") is not True
+           for r in rows):
+        return True
+    return not rows and _has_blur_action(entry)
+
+
+R_PROFILE_UNREADABLE = "campaign profile unreadable"
+R_ROUTING_FAILED = "routing could not be computed"
+_ACCOUNT_KEYS = ("account", "platform", "handle", "kind", "rpm")
+
+
+def blocked_routing(accounts, reason: str) -> dict:
+    """A routing section with every account blocked (fail closed).
+    accounts: dicts (old routing rows) or profile Account objects."""
+    rows = []
+    for a in accounts if isinstance(accounts, list) else []:
+        if isinstance(a, dict):
+            base = {k: a[k] for k in _ACCOUNT_KEYS if k in a}
+        else:
+            base = {"account": a.id, "platform": a.platform,
+                    "handle": a.handle, "kind": a.kind, "rpm": a.rpm}
+        rows.append({**base, "allowed": False, "reason": reason,
+                     "caption": "", "hashtags": []})
+    return {"status": "blocked", "blocked": reason, "accounts": rows}
+
+
+def _had_profile(job_dir: Path) -> bool:
+    """campaign.json carries a profile snapshot (readable or not)."""
+    try:
+        data = json.loads((Path(job_dir) / "campaign.json").read_text(
+            encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and data.get("profile") is not None
+
+
+def _casino_guard(profile, flags: list, accounts: list) -> list:
+    """Whatever compliance.json says, a clip flagged casino_footage or
+    casino_unverified never goes to an account on a casino-blocked platform
+    (F66's list; the platform is taken from the profile, not the file)."""
+    from clipforge.campaigns.routing import CASINO_BLOCKED_PLATFORMS
+    from clipforge.compliance.run import (FLAG_CASINO,
+                                          FLAG_CASINO_UNVERIFIED,
+                                          R_CASINO_UNVERIFIED)
+    if FLAG_CASINO in flags:
+        why = None
+    elif FLAG_CASINO_UNVERIFIED in flags:
+        why = R_CASINO_UNVERIFIED
+    else:
+        return accounts
+    platform = {a.id: a.platform for a in profile.accounts}
+    out = []
+    for d in accounts:
+        p = platform.get(d.get("account"))
+        if p in CASINO_BLOCKED_PLATFORMS and d.get("allowed") is not False:
+            d = {**d, "allowed": False, "caption": "", "hashtags": [],
+                 "reason": why or f"{FLAG_CASINO}: never on {p}"}
+        out.append(d)
+    return out
+
+
+def check_compliance(name: str, entry, report,
+                     known: frozenset = frozenset()) -> Check:
+    """One gate check from a clip's compliance.json entry. A missing or
+    junk result is skipped (never a strike, never an error).
+
+    brand_present: pass when compliance found the brand spoken or on
+    screen, or value_adds shows the brand_overlay drawn; otherwise a soft
+    strike (never a hard fail, Diego's O3). Render draws the overlay
+    whenever it can (F74), so "not drawn" means it could not be applied."""
+    src = COMPLIANCE_CHECKS[name]
+    rows = entry.get("checks") if isinstance(entry, dict) else None
+    c = next((k for k in (rows if isinstance(rows, list) else [])
+              if isinstance(k, dict) and k.get("name") == src), None)
+    result = c.get("result") if c else None
+    if not isinstance(result, str) or result not in ("pass", "fail",
+                                                     "skipped"):
+        return Check(name, "soft", "skipped", reason=R_UNVERIFIED)
+    why = c.get("reason")
+    reason = why if isinstance(why, str) and why in known else ""
+    if result == "skipped":
+        return Check(name, "soft", "skipped", reason=reason)
+    if name == "brand_present":
+        if result == "pass":
+            return Check(name, "soft", "pass", True, True, reason)
+        if overlay_drawn(report):
+            return Check(name, "soft", "pass", "overlay", True,
+                         R_OVERLAY_DRAWN)
+        return Check(name, "soft", "fail", False, True, R_BRAND_NOT_DRAWN)
+    if name == "blocklist_hit":
+        value = c.get("value")
+        terms = value.get("terms") if isinstance(value, dict) else None
+        n = len(terms) if isinstance(terms, list) else 0
+        if result == "fail":
+            return Check(name, "soft", "fail", max(n, 1), 0, reason)
+        return Check(name, "soft", "pass", 0, 0, reason)
+    ok = result == "pass"
+    return Check(name, "soft", "pass" if ok else "fail", ok, True, reason)
+
+
+def _casino_on(profile) -> bool:
+    """Same test as compliance.run: the profile asks for a casino check."""
+    ct = getattr(profile, "casino_terms", None)
+    return bool(isinstance(ct, dict) and (ct.get("names")
+                                          or ct.get("url_pattern")
+                                          or ct.get("promo_code_pattern")))
+
+
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) \
+        and math.isfinite(v)
+
+
+class _CampaignExtras:
+    """What the gate adds for a job with a campaign profile (F72): the
+    clips' compliance.json entries (only when the file is valid and for
+    this profile) and the report sections."""
+
+    def __init__(self, job_dir: Path, profile, transcript, manifest):
+        self.job_dir, self.profile = job_dir, profile
+        self.transcript, self.manifest = transcript, manifest
+        self.entries = self._load()
+        self.known = _known_reasons() if self.entries else frozenset()
+        self._audio = None
+
+    def _load(self) -> dict:
+        from clipforge.compliance.run import load_compliance, profile_hash
+        try:
+            data = load_compliance(self.job_dir)
+            ph = profile_hash(self.profile)
+        except Exception:  # noqa: BLE001 - unverified, never a crash
+            return {}
+        if data is None or data.get("profile_hash") != ph:
+            return {}         # missing, junk, or made for another profile
+        return {e["id"]: e for e in data["clips"]
+                if isinstance(e, dict) and isinstance(e.get("id"), int)
+                and e.get("profile_hash") == ph}
+
+    def entry(self, clip) -> dict | None:
+        """The clip's entry when it is for this cut and its routing lists
+        every profile account in order; else None (stale or junk)."""
+        e = self.entries.get(clip.id)
+        if e is None:
+            return None
+        try:
+            routing, flags = e["routing"], e["flags"]
+            ok = (all(_num(e[k]) and math.isclose(e[k], getattr(clip, k),
+                                                  abs_tol=1e-6)
+                      for k in ("start", "end"))
+                  and isinstance(e["kind"], str)
+                  and isinstance(flags, list)
+                  and all(isinstance(f, str) for f in flags)
+                  and isinstance(routing, list)
+                  and all(isinstance(r, dict)
+                          and isinstance(r.get("allowed"), bool)
+                          for r in routing)
+                  and [r.get("account") for r in routing]
+                  == [a.id for a in self.profile.accounts])
+        except (KeyError, TypeError, AttributeError):
+            return None
+        return e if ok else None
+
+    def soft_fns(self, clip, report) -> list:
+        e = self.entry(clip)
+        if e is None:
+            return []          # unverified: the gate runs as before F72
+        return [(n, lambda n=n: check_compliance(n, e, report, self.known))
+                for n in COMPLIANCE_CHECKS]
+
+    def compliance_routing(self, clip, report) -> tuple[dict, dict]:
+        """The compliance and routing sections for one clip.
+
+        Unverified (no valid compliance.json entry for this profile and
+        cut): the clip's kind is "ai_storytime" when storytime.json lists
+        it, else "main" (the text_meme classifier result is unknown, so a
+        text meme is routed as main until compliance runs)."""
+        # private F71 helpers (compliance.run _kind/_storytime/_route),
+        # reused so the gate routes exactly as compliance.json does
+        from clipforge.compliance import run as R
+        e = self.entry(clip)
+        if e is not None:
+            # compliance.json's routing as-is (it already applied the
+            # casino_unverified block after route()), then the casino guard
+            comp = {"status": "verified", "profile": self.profile.name,
+                    "kind": e["kind"], "flags": e["flags"],
+                    "strikes": e.get("strikes"), "checks": e.get("checks"),
+                    "actions": e.get("actions")}
+            routing = {"status": "verified", "kind": e["kind"],
+                       "flags": e["flags"],
+                       "accounts": _casino_guard(self.profile, e["flags"],
+                                                 e["routing"])}
+        else:
+            # fail closed: no casino check, so tiktok stays blocked. The
+            # flag goes through compliance.run's _route, which re-applies
+            # the block (route() alone would block every account on the
+            # unknown flag, or none with the flag filtered out)
+            flags = ([R.FLAG_CASINO_UNVERIFIED] if _casino_on(self.profile)
+                     else [])
+            kind = R._kind(clip.id, None, R._storytime(self.job_dir))
+            comp = {"status": "unverified", "reason": R_UNVERIFIED,
+                    "profile": self.profile.name, "kind": kind,
+                    "flags": flags}
+            routing = {"status": "unverified", "kind": kind, "flags": flags,
+                       "accounts": _casino_guard(
+                           self.profile, flags,
+                           R._route(self.profile, flags, kind, clip.hook))}
+        if blur_missing(report, e):
+            # F73 did not blur what compliance flagged: post nowhere
+            routing["accounts"] = [
+                {**d, "allowed": False, "reason": R_BLUR_MISSING,
+                 "caption": "", "hashtags": []} for d in routing["accounts"]]
+            routing["blocked"] = R_BLUR_MISSING
+        return comp, routing
+
+    def write_sections(self, clip, cand, report) -> None:
+        """Recompute and write the campaign sections on every gate run
+        (even when the gate decision is reused): compliance + routing in
+        one step, provenance and hook_strength each on their own, so one
+        failing never loses another. Never raises."""
+        def put(name, value):
+            if value is not None and getattr(report, name, None) != value:
+                update_section(self.job_dir, clip.id, name, value)
+        steps = (("compliance and routing", lambda: [
+                    put(n, v) for n, v in zip(
+                        ("compliance", "routing"),
+                        self.compliance_routing(clip, report))]),
+                 ("provenance", lambda: put("provenance",
+                                            self.provenance())),
+                 ("hook_strength", lambda: put("hook_strength",
+                                               self.hook_strength(cand))))
+        for label, step in steps:
+            try:
+                step()
+            except Exception:  # noqa: BLE001 - report extras never fail it
+                print(f"[gate] could not write the {label} section of "
+                      f"clip {clip.id}")
+                if label == "compliance and routing":
+                    # never leave an old routing in place: block it all
+                    try:
+                        put("routing", blocked_routing(
+                            list(self.profile.accounts), R_ROUTING_FAILED))
+                    except Exception:  # noqa: BLE001
+                        print(f"[gate] could not block the routing of "
+                              f"clip {clip.id}")
+
+    def provenance(self) -> dict | None:
+        """Where the job's source came from: intake (F67 provenance.json)
+        or a recording (capture_segment.json); None when neither."""
+        from clipforge.intake import read_provenance
+        rec = read_provenance(self.job_dir)
+        if rec is not None:
+            keys = ["kind", "channel", "source_id", "item", "sha256",
+                    "fetched_at", "campaign"]
+            if rec.get("kind") == "youtube":
+                keys.append("url")       # public; a Dropbox link never is
+            return {"source": "intake", **{k: rec[k] for k in keys
+                                           if isinstance(rec.get(k), str)}}
+        seg = _segment(self.job_dir)
+        if seg is not None:
+            return {"source": "recording", "session": seg["session"],
+                    "index": seg["index"], "offset_sec": seg["offset_sec"]}
+        return None
+
+    def hook_strength(self, cand) -> dict | None:
+        """F68's hook_strength of the clip's candidate: the stored total and
+        the sub-scores, recomputed the same way (candidates.json keeps only
+        the total)."""
+        total = getattr(cand, "hook_strength", None)
+        if isinstance(total, bool) or not isinstance(total, int):
+            return None
+        subs = {}
+        if self.transcript is not None:
+            # private F68 helper (profile_score._Audio), so the sub-scores
+            # are computed exactly as highlight computed the total
+            from clipforge.highlight import profile_score as P
+            if self._audio is None:
+                ing = self.manifest.ingest
+                self._audio = P._Audio(self.job_dir / (
+                    ing.audio_wav if ing is not None else "audio.wav"))
+            hints = P.hints_of(self.profile) or {}
+            cues = [c for c in hints.get("cue_terms") or []
+                    if isinstance(c, str)]
+            subs = P.hook_strength(self.transcript, cand.start, cand.end,
+                                   cues, self._audio)["sub_scores"]
+        return {"total": total, "sub_scores": subs,
+                "length_fit": cand.length_fit,
+                "base_score": cand.base_score}
+
+
 # ---------------------------------------------------------------- decide
 def decide(hard: list[Check], soft_fns: list, settings: GateSettings):
     """Run the hard checks' results, then soft checks lazily, cheapest
@@ -279,9 +660,12 @@ def _fmt(v):
 
 
 def gate_job(job_dir: Path, recipe=None, campaign=None,
-             mode: str | None = None, force: bool = False) -> dict:
+             mode: str | None = None, force: bool = False,
+             profile=None) -> dict:
     """Gate every rendered clip of a job. Returns {clip_id: decision}.
-    Idempotent: clips already gated in the same mode are skipped."""
+    Idempotent: clips already gated in the same mode are skipped.
+    profile: the campaign profile (F72); None reads the job's campaign.json
+    snapshot. A job without one gates exactly as before F72."""
     from clipforge.common.manifest import Manifest
     from clipforge.highlight.schema import CandidateSet
     from clipforge.refine.refine import RefinedSet
@@ -292,11 +676,15 @@ def gate_job(job_dir: Path, recipe=None, campaign=None,
     job_dir = Path(job_dir)
     m = Manifest.load(job_dir)
     rs = RefinedSet.load(job_dir / m.refined_path)
-    settings = GateSettings.from_recipe(recipe)
+    if profile is None:
+        from clipforge.campaigns.profile import read_job_profile
+        profile = read_job_profile(job_dir)
+    settings = GateSettings.from_recipe(recipe, profile)
     try:
-        words = Transcript.load(job_dir / m.transcript_path).words
+        transcript = Transcript.load(job_dir / m.transcript_path)
+        words = transcript.words
     except Exception:  # noqa: BLE001 - missing input means skipped checks
-        words = None
+        transcript, words = None, None
     cands = {}
     try:
         cs = CandidateSet.load(job_dir / m.candidates_path)
@@ -314,9 +702,32 @@ def gate_job(job_dir: Path, recipe=None, campaign=None,
     earlier = _earlier_kept(job_dir, seg) if seg else []
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     th = settings.thresholds
+    extras = (_CampaignExtras(job_dir, profile, transcript, m)
+              if profile is not None else None)
+    # a profile job whose profile can no longer be read: its old routing
+    # must not stay in place (checked per clip below; a job that never had
+    # a profile is untouched)
+    snapshot_lost = extras is None and _had_profile(job_dir)
     for clip in order:
         report = load_report(job_dir, clip.id)
-        prev = report.gate if isinstance(getattr(report, "gate", None),
+        cand = cands.get(clip.candidate_id)
+        if extras is not None:
+            # every run, before the gate section: compliance.json, the
+            # profile or value_adds may have changed since the last gate
+            extras.write_sections(clip, cand, report)
+        else:
+            old = getattr(report, "routing", None)
+            if snapshot_lost or old is not None:
+                accounts = (old.get("accounts") if isinstance(old, dict)
+                            else None)
+                blocked = blocked_routing(accounts, R_PROFILE_UNREADABLE)
+                if old != blocked:
+                    try:
+                        update_section(job_dir, clip.id, "routing", blocked)
+                    except Exception:  # noqa: BLE001 - never fails the gate
+                        print(f"[gate] could not block the routing of "
+                              f"clip {clip.id}")
+        prev =report.gate if isinstance(getattr(report, "gate", None),
                                          dict) else None
         if prev and prev.get("mode") == mode and not force:
             out[clip.id] = prev.get("decision")
@@ -339,7 +750,6 @@ def gate_job(job_dir: Path, recipe=None, campaign=None,
                 Check("duplicate", "hard", "fail" if dup_label else "pass",
                       dup_label, DUPLICATE_OVERLAP,
                       f"overlaps {dup_label}" if dup_label else "")]
-        cand = cands.get(clip.candidate_id)
         soft = [
             ("speech_first_3s", lambda c=clip: check_speech_start(
                 words, c.start, th["speech_first_3s"])),
@@ -351,6 +761,8 @@ def gate_job(job_dir: Path, recipe=None, campaign=None,
             ("hook_score", lambda r=report: check_hook(
                 r, th["hook_score"])),
         ]
+        if extras is not None:
+            soft = extras.soft_fns(clip, report) + soft
         checks, decision, strikes, why = decide(hard, soft, settings)
         removed = False
         if decision == "remove" and mode == "enforce":
@@ -434,6 +846,8 @@ PAGE_LABELS = {
     "speech_first_3s": "no speech in first 3 s",
     "words_per_sec": "too little talking", "stranger_check": "needs backstory",
     "loudness_peak": "no loud moment", "hook_score": "weak hook",
+    "blocklist_hit": "blocked word in captions",
+    "brand_present": "brand missing", "storytime_tail": "no real ending",
 }
 
 

@@ -86,7 +86,8 @@ def test_concurrent_writers_different_sections(tmp_path):
     vals = {"hook_score": {"a": 1}, "value_adds": [1], "pacing_flags": [2],
             "variants": [3], "loop": {"b": 2}, "exports": [4],
             "audio_layer": {"c": 5}, "layout": {"d": 6}, "gate": {"e": 7},
-            "edit": {"f": 8}}
+            "edit": {"f": 8}, "compliance": {"g": 9}, "routing": {"h": 10},
+            "provenance": {"i": 11}, "hook_strength": {"j": 12}}
     ts = [threading.Thread(target=w, args=kv) for kv in vals.items()]
     for t in ts:
         t.start()
