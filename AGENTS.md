@@ -44,6 +44,7 @@ Contract changes come only from a PR that Claude opens, labeled `contract-change
 4. **Merge**: Claude reviews and merges. Nobody else merges.
 
 ## Rules
+- Every agent session, Claude included, works in its own git worktree. Never switch branches in a shared checkout.
 - Tests: `python -m pytest tests/ -q`. Lint: `python -m pyflakes clipforge tests`. Schemas: `python scripts/validate_schemas.py` (needs `jsonschema`).
 - Tests run offline on mock engines (`CLIPFORGE_ASR=mock CLIPFORGE_HL=mock CLIPFORGE_DETECTOR=haar`). Never call a paid API, and never download models in tests.
 - Every stage is idempotent and checks its own outputs.
