@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "clipforge/transcript.schema.json",
+  "title": "transcript.json",
+  "description": "Stage 2 output. Source of truth: clipforge/transcribe/schema.py (Transcript). All times are float seconds. Ordering and duration invariants are enforced in code, not here.",
+  "type": "object",
+  "required": ["schema_version", "language", "engine", "audio_duration_sec", "words", "segments"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "language": {"type": "string"},
+    "engine": {"type": "string"},
+    "audio_duration_sec": {"type": "number"},
+    "words": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["w", "start", "end"],
+        "properties": {
+          "w": {"type": "string"},
+          "start": {"type": "number"},
+          "end": {"type": "number"},
+          "speaker": {"type": "string"},
+          "confidence": {"type": ["number", "null"]}
+        }
+      }
+    },
+    "segments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "text", "start", "end"],
+        "properties": {
+          "id": {"type": "integer"},
+          "text": {"type": "string"},
+          "start": {"type": "number"},
+          "end": {"type": "number"},
+          "speaker": {"type": "string"}
+        }
+      }
+    }
+  }
+}

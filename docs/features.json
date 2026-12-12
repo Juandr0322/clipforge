@@ -1618,7 +1618,7 @@
         "ClipReport gains optional sections compliance, routing, provenance; reports without them load; gate_log.csv rows include the new checks; PAGE_LABELS has a fixed label for each",
         "shadow (default) changes no video; enforce removes only what decide() removes"
       ],
-      "passes": false,
+      "passes": true,
       "notes": "P0-5c. Plan: docs/plans/togi-campaign.md. Open question O3: should brand_present be required for TOGI. From F68: add a hook_strength report section (quality/report.py SECTIONS + ClipReport) fed from the candidate's hook_strength {total, sub_scores}. From F71 review: compliance.json routing already applies the casino_unverified TikTok block after route(); casino_unverified is not in F66 FLAGS. F72 must reuse compliance.json routing (or re-apply the block) and never pass flags to route() raw (all accounts blocked) or filter them to known flags (block bypassed); test both cases."
     },
     {
@@ -1642,7 +1642,7 @@
         "boxes are clipped to the frame and merged above a fixed count; value_adds gains {name: logo_blur, applied: true, boxes: n}; x264 and NVENC use the same graph",
         "missing or junk compliance.json -> no blur, render never fails because of it"
       ],
-      "passes": false,
+      "passes": true,
       "notes": "P0-5d. Plan: docs/plans/togi-campaign.md. Built after F69 so render/run.py has one owner per wave. Needs SPEC amendment A8. Review round 1: area extended to edit/__init__.py so F64 edit re-renders keep the blur; logo_blur rows carry required/applied."
     },
     {

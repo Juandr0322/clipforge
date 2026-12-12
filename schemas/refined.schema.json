@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "clipforge/refined.schema.json",
+  "title": "refined.json (refined highlights)",
+  "description": "Stage 4 output, read by reframe, render and review. Source of truth: clipforge/refine/refine.py (RefinedSet). Invariant enforced in code: start <= speech_start < speech_end <= end.",
+  "type": "object",
+  "required": ["schema_version", "source_duration_sec", "clips"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "source_duration_sec": {"type": "number"},
+    "clips": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "candidate_id", "start", "end", "speech_start", "speech_end", "score", "hook", "type", "n_words", "segment_ids"],
+        "properties": {
+          "id": {"type": "integer"},
+          "candidate_id": {"type": "integer"},
+          "start": {"type": "number"},
+          "end": {"type": "number"},
+          "speech_start": {"type": "number"},
+          "speech_end": {"type": "number"},
+          "score": {"type": "integer"},
+          "hook": {"type": "string"},
+          "type": {"type": "string"},
+          "n_words": {"type": "integer"},
+          "segment_ids": {"type": "array", "items": {"type": "integer"}},
+          "trigger_t": {"type": ["number", "null"]},
+          "reaction_peak_t": {"type": ["number", "null"]},
+          "payoff_end_t": {"type": ["number", "null"]},
+          "trim_note": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "rejected": {"type": "array", "items": {"type": "object"}}
+  }
+}
