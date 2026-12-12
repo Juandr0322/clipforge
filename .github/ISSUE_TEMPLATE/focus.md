@@ -17,7 +17,7 @@ labels: ""
 - 
 
 ## Contract changes in flight
-<!-- Claude PRs labeled contract-change; builders wait for these to merge. "none" if empty. -->
+<!-- Claude Code PRs labeled contract-change; builders wait for these to merge. "none" if empty. -->
 - none
 
 _Last updated: YYYY-MM-DD by /replan_

@@ -9,7 +9,7 @@ labels: ready
 <!-- One or two sentences: the outcome, not the steps. -->
 
 ## Owner lane
-<!-- One of: claude | codex | gemini. Must match the AGENTS.md ownership map. -->
+<!-- One of: codex (lane A) | codex (lane B) | claude-code. Must match the AGENTS.md ownership map. -->
 
 ## Allowed paths
 <!-- Exact files/dirs this ticket may change. Anything else needs a new ticket. -->

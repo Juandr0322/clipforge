@@ -1,11 +1,12 @@
 @AGENTS.md
 
-## Review rules (Claude reviews and merges every PR)
+## Review rules (Claude Code reviews and merges every PR)
 - Review from the PR description and `gh pr diff <n>` only. Do not check out the branch or read files outside the diff. If the description does not show how each acceptance criterion is met, request changes.
 - Flag any PR over 400 diff lines (additions + deletions, from `gh pr view <n> --json additions,deletions`) and ask for a split unless the ticket allows the size.
 - Flag any change outside the ticket's allowed paths or the author's lane in the AGENTS.md ownership map.
-- Flag any change to a contract file in a PR that is not a Claude PR labeled `contract-change`.
+- Flag any change to a contract file in a PR that is not a Claude Code PR labeled `contract-change`.
 - Merge only with CI green (pytest + schema validation).
+- Your own PRs (`claude/<issue#>-<slug>`): comment `@codex review` and answer its findings before merging.
 
 # Project: ClipForge
 AI pipeline that turns long streams/podcasts into captioned vertical clips, plus a local review website (FastAPI + one static page) where Diego approves clips. Used for clipping retainers and for paid clipping campaigns on live streamers (any game or category; docs/SPEC.md Group E); also a resume project, so code quality and git history matter.
